@@ -390,6 +390,16 @@ describe('Llaves: resultados y avance', () => {
     assert.deepEqual(knockout.slots[1], { kind: 'qualifier', place: 2, groupIndex: 0 });
     assert.ok(knockout.warnings.some((warning) => warning.includes('grupo 1')));
 
+    // Seeds 1 and 2 are fixed: nobody goes to position 1, and the 1.º G2 can't move.
+    const toTop = await call('PUT', '/llaves/posiciones/1', {
+      slot: { kind: 'qualifier', place: 2, groupIndex: 3 },
+    });
+    assert.equal(toTop.status, 409);
+    const seedTwo = await call('PUT', '/llaves/posiciones/3', {
+      slot: { kind: 'qualifier', place: 1, groupIndex: 1 },
+    });
+    assert.equal(seedTwo.status, 409);
+
     // Drawn again (no results yet): the hand move is gone.
     const redrawn = (await call('POST', '/llaves/sorteo')).data as unknown as View;
     assert.deepEqual(redrawn.knockout?.warnings, []);

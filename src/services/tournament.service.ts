@@ -24,7 +24,14 @@ import {
   type Results,
   type Scoring,
 } from '../domain/groupStage.ts';
-import { drawKnockout, knockoutMatchKey, moveSlot, type BracketSlot } from '../domain/knockout.ts';
+import {
+  drawKnockout,
+  isFixedSeedPosition,
+  isFixedSeedSlot,
+  knockoutMatchKey,
+  moveSlot,
+  type BracketSlot,
+} from '../domain/knockout.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
 import {
   delegationCodeConflict,
@@ -1205,6 +1212,13 @@ export function moveKnockoutSlot(
     }
   } else if (!knockout.slots.some((candidate) => candidate.kind === 'bye')) {
     throw new HttpError(400, 'Este cuadro no tiene byes.');
+  }
+  // Seeds 1 and 2 (winners of groups 1 and 2) stay at the top and the bottom.
+  if (isFixedSeedPosition(knockout.size, position) || isFixedSeedSlot(slot)) {
+    throw new HttpError(
+      409,
+      'Las siembras 1 y 2 (1.º del grupo 1 arriba y 1.º del grupo 2 abajo) no se pueden mover.',
+    );
   }
   tournament.knockout = moveSlot(knockout, position, slot);
   return saveScope(owner, tournament);

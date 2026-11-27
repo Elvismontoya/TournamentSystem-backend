@@ -258,6 +258,20 @@ function separateDelegations(
   }
 }
 
+/**
+ * Seeds 1 and 2 are fixed: the winner of group 1 at the top (position 1) and the winner of
+ * group 2 at the bottom (last position). A hand-made draw can't move them nor put anyone else
+ * there.
+ */
+export function isFixedSeedPosition(size: number, position: number): boolean {
+  return position === 1 || position === size;
+}
+
+/** The slot of seed 1 or 2 (winner of group 1 or 2). */
+export function isFixedSeedSlot(slot: BracketSlot): boolean {
+  return slot.kind === 'qualifier' && slot.place === 1 && slot.groupIndex <= 1;
+}
+
 /** Stable key for a slot: "1-0" = 1st of group 1, "2-3" = 2nd of group 4, "bye". */
 export function slotKey(slot: BracketSlot): string {
   return slot.kind === 'bye' ? 'bye' : `${String(slot.place)}-${String(slot.groupIndex)}`;
