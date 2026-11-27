@@ -142,6 +142,7 @@ export interface SettingsUpdate {
   startDate: string | null;
   endDate: string | null;
   location: string;
+  tables: number;
   defaultGroupSize: number;
   qualifiersPerGroup?: number;
   seeded: boolean;
@@ -168,6 +169,7 @@ const NEW_TOURNAMENT_SETTINGS: TournamentSettings = {
   startDate: null,
   endDate: null,
   location: '',
+  tables: 1,
   defaultGroupSize: DEFAULT_GROUP_SIZE,
   qualifiersPerGroup: 2,
   seeded: true,
@@ -177,6 +179,8 @@ const NEW_TOURNAMENT_SETTINGS: TournamentSettings = {
 };
 
 const MAX_TEXT = 100;
+const MAX_TABLES = 100;
+const MESSAGE_TABLES = `La cantidad de mesas debe ser un número entero de 1 a ${String(MAX_TABLES)}.`;
 const MAX_NAMES = 30;
 
 function text(value: string, label: string, required = false): string {
@@ -255,6 +259,7 @@ function checkedSettings(
   if (endDate && endDate < startDate) {
     throw new HttpError(400, 'La fecha de fin no puede ser anterior a la de inicio.');
   }
+  const tables = intIn(update.tables, 1, MAX_TABLES, MESSAGE_TABLES);
 
   const defaultGroupSize = intIn(
     update.defaultGroupSize,
@@ -364,6 +369,7 @@ function checkedSettings(
       startDate,
       endDate,
       location: text(update.location, 'El lugar'),
+      tables,
       defaultGroupSize,
       qualifiersPerGroup,
       seeded: update.seeded,

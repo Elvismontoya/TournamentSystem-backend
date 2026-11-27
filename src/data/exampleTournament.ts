@@ -29,7 +29,7 @@ const EXAMPLE_ROWS: Pick<Player, 'id' | 'bib' | 'name' | 'delegation' | 'ranking
 export const EXAMPLE_PLAYERS: Player[] = EXAMPLE_ROWS.map((row) => ({
   ...row,
   gender: 'M',
-  category: 'Mayores (Libre)',
+  category: 'Mayores',
   modalities: { ...INDIVIDUAL_ONLY },
 }));
 
@@ -37,11 +37,12 @@ export const EXAMPLE_SETTINGS: TournamentSettings = {
   sport: 'Tenis de mesa',
   format: 'Grupos + eliminación',
   modalities: ['Individual'],
-  categories: ['Mayores (Libre)'],
+  categories: ['Mayores'],
   divisions: ['Masculino'],
   startDate: '2026-11-15',
   endDate: '2026-11-16',
   location: 'Coliseo Central',
+  tables: 8,
   defaultGroupSize: DEFAULT_GROUP_SIZE,
   qualifiersPerGroup: 2,
   seeded: true,

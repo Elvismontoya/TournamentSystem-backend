@@ -43,6 +43,7 @@ function settingsBody(data: Record<string, unknown>): service.SettingsUpdate {
     startDate: strOrNull(data.startDate, 'startDate'),
     endDate: strOrNull(data.endDate, 'endDate'),
     location: optionalStr(data.location, 'location'),
+    tables: int(data.tables, 'tables'),
     defaultGroupSize: int(data.defaultGroupSize, 'defaultGroupSize'),
     seeded: bool(data.seeded, 'seeded'),
     setsPerMatch: int(data.setsPerMatch, 'setsPerMatch'),

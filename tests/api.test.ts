@@ -25,7 +25,7 @@ after(() => {
 });
 
 /** The example tournament's only category: groups and bracket go under it. */
-const CATEGORY = `/categorias/${encodeURIComponent('Mayores (Libre) · Masculino')}`;
+const CATEGORY = `/categorias/${encodeURIComponent('Mayores · Masculino')}`;
 
 /**
  * Each category has its own competition (view.categories[]). These tests use the example
@@ -266,10 +266,11 @@ describe('Configuración del torneo', () => {
     sport: 'Tenis de mesa',
     format: 'Grupos + eliminación',
     modalities: ['Individual'],
-    categories: ['Mayores (Libre)', 'Sub 13'],
+    categories: ['Mayores', 'Sub 13'],
     startDate: '2026-11-20',
     endDate: '2026-11-21',
     location: 'Coliseo Norte',
+    tables: 6,
     defaultGroupSize: 4,
     seeded: true,
     setsPerMatch: 3,
@@ -510,6 +511,7 @@ describe('Crear torneo', () => {
     startDate: '2026-12-05',
     endDate: null,
     location: '',
+    tables: 4,
     defaultGroupSize: 3,
     qualifiersPerGroup: 1,
     seeded: false,
@@ -527,6 +529,10 @@ describe('Crear torneo', () => {
   it('valida los obligatorios y crea el torneo con toda su configuración', async () => {
     assert.equal((await request('POST', '', { ...wizard, modalities: [] })).status, 400);
     assert.equal((await request('POST', '', { ...wizard, name: ' ' })).status, 400);
+    // Tables: a whole number from 1 to 100.
+    for (const tables of [0, 101, 2.5, undefined]) {
+      assert.equal((await request('POST', '', { ...wizard, tables })).status, 400);
+    }
     // Sets to 11 by 2 are fixed (table tennis rules).
     const otherPoints = await request('POST', '', { ...wizard, gamePoints: 21 });
     assert.equal(otherPoints.status, 400);
@@ -549,9 +555,11 @@ describe('Crear torneo', () => {
         qualifiersPerGroup: number;
         gamePoints: number;
         winMargin: number;
+        tables: number;
       };
     };
     assert.equal(view.id, 'copa-sub-13-nandu');
+    assert.equal(view.settings.tables, 4);
     assert.equal(view.settings.gamePoints, 11);
     assert.equal(view.settings.winMargin, 2);
     assert.deepEqual(view.players, []);

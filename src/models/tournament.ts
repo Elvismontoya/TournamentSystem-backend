@@ -26,6 +26,8 @@ export interface TournamentSettings {
   startDate: string | null;
   endDate: string | null;
   location: string;
+  /** Tables available to play on (1 to 100). */
+  tables: number;
 
   /* Format */
   /** Group size suggested when drawing the groups. */

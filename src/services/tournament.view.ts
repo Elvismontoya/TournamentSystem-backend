@@ -62,6 +62,8 @@ export interface SettingsView {
   startDate: string | null;
   endDate: string | null;
   location: string;
+  /** Tables available to play on. */
+  tables: number;
   minGroupSize: number;
   maxGroupSize: number;
   defaultGroupSize: number;
@@ -219,6 +221,7 @@ function settingsOf(tournament: Tournament): SettingsView {
     startDate: settings.startDate,
     endDate: settings.endDate,
     location: settings.location,
+    tables: settings.tables,
     minGroupSize: MIN_GROUP_SIZE,
     maxGroupSize: MAX_GROUP_SIZE,
     defaultGroupSize: settings.defaultGroupSize,
