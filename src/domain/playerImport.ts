@@ -42,12 +42,12 @@ function columnOf(header: string): Column | null {
 const CATEGORY_NAMES: Record<string, string> = {
   sub11: 'Sub 11',
   sub13: 'Sub 13',
-  sub16: 'Sub 16',
+  sub15: 'Sub 15',
   sub19: 'Sub 19',
-  mayores: 'Mayores (Libre)',
-  libre: 'Mayores (Libre)',
-  mayoreslibre: 'Mayores (Libre)',
-  senior: 'Senior',
+  sub21: 'Sub 21',
+  mayores: 'Mayores',
+  libre: 'Mayores',
+  mayoreslibre: 'Mayores',
 };
 
 /** "SUB11", "sub-11", "Sub 11" → "Sub 11"; anything not in the catalog is kept as written. */

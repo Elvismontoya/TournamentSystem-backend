@@ -27,7 +27,7 @@ export interface Player {
   delegation: string;
   ranking: number | null;
   gender: Gender | null;
-  /** Age category ("Sub 13", "Mayores (Libre)"…), or null if not given. */
+  /** Age category ("Sub 13", "Mayores"…), or null if not given. */
   category: string | null;
   modalities: PlayerModalities;
 }

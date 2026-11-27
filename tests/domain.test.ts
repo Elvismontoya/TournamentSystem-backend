@@ -660,7 +660,7 @@ describe('inscripción', () => {
         'x',
         'DF1',
         '',
-        'Sub 16',
+        'Sub 15',
       ],
       [
         '8',
@@ -718,12 +718,12 @@ describe('inscripción', () => {
       assert.deepEqual(players[2]?.modalities, INDIVIDUAL_ONLY);
       assert.deepEqual(
         players.map((entry) => entry.category),
-        ['Sub 19', 'Sub 16', 'JUVENIL'],
+        ['Sub 19', 'Sub 15', 'JUVENIL'],
       );
     });
     it('normaliza las categorías conocidas', () => {
       assert.equal(categoryName('SUB-11'), 'Sub 11');
-      assert.equal(categoryName('Libre'), 'Mayores (Libre)');
+      assert.equal(categoryName('Libre'), 'Mayores');
       assert.equal(categoryName(' '), null);
     });
   });
