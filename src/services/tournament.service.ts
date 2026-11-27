@@ -23,8 +23,11 @@ import {
 import { drawKnockout, knockoutMatchKey, moveSlot, type BracketSlot } from '../domain/knockout.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
 import {
+  delegationCodeConflict,
+  delegationCodeOf,
   individualPlayers,
   INDIVIDUAL_ONLY,
+  MAX_CODE_LENGTH,
   nextFreeBib,
   sortByRanking,
   type NewPlayer,
@@ -488,12 +491,26 @@ export function deleteTournament(tournamentId: string): void {
 
 /* ---------- Registration ---------- */
 
+/** Letters (accents too) and digits, up to the longest code. */
+const CODE_PATTERN = new RegExp(String.raw`^[\p{L}\p{N}]{1,${String(MAX_CODE_LENGTH)}}$`, 'u');
+
+const capitalize = (text: string) => text.charAt(0).toLocaleUpperCase('es') + text.slice(1);
+
 function validateNewPlayer(entry: NewPlayer, players: Player[]): void {
   if (entry.name.trim() === '') throw new HttpError(400, 'Escribe el nombre del jugador.');
   // Required by hand ("Independiente" if none); imported lists may still leave it empty.
   if (entry.delegation.trim() === '') {
     throw new HttpError(400, 'Escribe la liga, delegación o club del jugador.');
   }
+  const code = delegationCodeOf(entry.delegationCode);
+  if (code !== null && !CODE_PATTERN.test(code)) {
+    throw new HttpError(
+      400,
+      `El código de liga es de hasta ${String(MAX_CODE_LENGTH)} letras o números (ej.: ANT).`,
+    );
+  }
+  const conflict = delegationCodeConflict(players, entry.delegation, code);
+  if (conflict) throw new HttpError(409, `${capitalize(conflict)}.`);
   if (entry.bib !== undefined) {
     if (!Number.isInteger(entry.bib) || entry.bib < 1) {
       throw new HttpError(400, 'El Nr. debe ser un número entero mayor que 0.');
@@ -554,6 +571,7 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
       bib,
       name: entry.name.trim(),
       delegation: entry.delegation.trim(),
+      delegationCode: delegationCodeOf(entry.delegationCode),
       ranking: entry.ranking,
       gender: entry.gender ?? null,
       category: categoryFor(tournament, entry.category),
@@ -628,6 +646,11 @@ export function updatePlayer(
   Object.assign(player, {
     name: entry.name.trim(),
     delegation: entry.delegation.trim(),
+    // Only changes when sent.
+    delegationCode:
+      entry.delegationCode === undefined
+        ? player.delegationCode
+        : delegationCodeOf(entry.delegationCode),
     ranking: entry.ranking,
     bib: entry.bib,
     category,
@@ -743,6 +766,11 @@ export function previewImport(
     fileCategories.find((category) => category.name === name)?.target ?? null;
   const players: NewPlayer[] = [];
   let skippedByCategory = 0;
+  // Delegations and codes seen so far: the registered players, then the file's rows.
+  const delegations = tournament.players.map(({ delegation, delegationCode }) => ({
+    delegation,
+    delegationCode,
+  }));
   for (const player of read.players) {
     const target = targetOf(player.category ?? '');
     if (target === null) {
@@ -750,6 +778,10 @@ export function previewImport(
       continue;
     }
     players.push({ ...player, category: target });
+    const code = player.delegationCode ?? null;
+    const conflict = delegationCodeConflict(delegations, player.delegation, code);
+    if (conflict) errors.push(`${player.name}: ${conflict}.`);
+    else delegations.push({ delegation: player.delegation, delegationCode: code });
     const problem = divisionProblem(tournament.settings, {
       category: target,
       gender: player.gender ?? null,

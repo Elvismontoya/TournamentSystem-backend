@@ -30,7 +30,14 @@ import {
 } from '../src/domain/knockout.ts';
 import { DEFAULT_RULES } from '../src/domain/groupStage.ts';
 import { categoryName, readPlayerRows, textToRows } from '../src/domain/playerImport.ts';
-import { INDIVIDUAL_ONLY, nextFreeBib, sortByRanking, type Player } from '../src/domain/players.ts';
+import {
+  delegationCodeConflict,
+  delegationCodeOf,
+  INDIVIDUAL_ONLY,
+  nextFreeBib,
+  sortByRanking,
+  type Player,
+} from '../src/domain/players.ts';
 import { finalRanking, type RankingEntry } from '../src/domain/ranking.ts';
 
 const player = (bib: number, ranking: number | null = null): Player => ({
@@ -38,6 +45,7 @@ const player = (bib: number, ranking: number | null = null): Player => ({
   bib,
   name: `Jugador ${String(bib)}`,
   delegation: 'Club',
+  delegationCode: null,
   ranking,
   gender: 'M',
   category: null,
@@ -713,12 +721,33 @@ describe('inscripción', () => {
           [8, 'Martín Puerta', 'AMAGÁ', 'M'],
         ],
       );
+      // CÓDIGO is the delegation code (uppercase).
+      assert.deepEqual(
+        players.map((entry) => entry.delegationCode),
+        ['AMAGÁ', 'JARDÍN', 'AMAGÁ'],
+      );
       // RK_POINTS is the ranking; DB/DX/TEAM are ignored.
       assert.equal(players[0]?.ranking, 1500);
       assert.deepEqual(players[2]?.modalities, INDIVIDUAL_ONLY);
       assert.deepEqual(
         players.map((entry) => entry.category),
         ['Sub 19', 'Sub 15', 'JUVENIL'],
+      );
+    });
+    it('un código de liga es de una sola liga, y una liga tiene un solo código', () => {
+      const registered = [{ delegation: 'Antioquia', delegationCode: 'ANT' }];
+      assert.equal(delegationCodeOf(' ant '), 'ANT');
+      assert.equal(delegationCodeOf(''), null);
+      assert.equal(delegationCodeConflict(registered, 'ANTIOQUIA', 'ANT'), null);
+      assert.equal(delegationCodeConflict(registered, 'Bogotá', 'BOG'), null);
+      assert.equal(delegationCodeConflict(registered, 'Antioquia', null), null);
+      assert.equal(
+        delegationCodeConflict(registered, 'Bogotá', 'ANT'),
+        'el código ANT ya es de Antioquia',
+      );
+      assert.equal(
+        delegationCodeConflict(registered, 'antioquia', 'ANQ'),
+        'Antioquia ya tiene el código ANT',
       );
     });
     it('normaliza las categorías conocidas', () => {

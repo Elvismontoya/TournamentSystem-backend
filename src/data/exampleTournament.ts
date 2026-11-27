@@ -25,9 +25,19 @@ const EXAMPLE_ROWS: Pick<Player, 'id' | 'bib' | 'name' | 'delegation' | 'ranking
   { id: 'p16', bib: 8, name: 'Gabriel Ramos', delegation: 'Academia Spin', ranking: null },
 ];
 
+/** Short code of each example delegation (as in the federation's lists). */
+const CODES: Record<string, string> = {
+  'Club Universitario': 'CUN',
+  'TM Los Andes': 'AND',
+  'Club Central': 'CEN',
+  'Academia Spin': 'SPI',
+  'Liga del Valle': 'VAL',
+};
+
 /** Men's singles, open category: everyone plays individual only. */
 export const EXAMPLE_PLAYERS: Player[] = EXAMPLE_ROWS.map((row) => ({
   ...row,
+  delegationCode: CODES[row.delegation] ?? null,
   gender: 'M',
   category: 'Mayores',
   modalities: { ...INDIVIDUAL_ONLY },

@@ -106,6 +106,17 @@ describe('API del torneo', () => {
     assert.equal(duplicate.status, 409);
     assert.equal(duplicate.data.error, 'El Nr. 7 ya es de Carlos Silva.');
 
+    // A delegation code belongs to one delegation (CUN is Club Universitario's).
+    const takenCode = await call('POST', '/participantes', {
+      name: 'Otro Código',
+      delegation: 'Club Norte',
+      delegationCode: 'cun',
+      ranking: null,
+      gender: 'M',
+    });
+    assert.equal(takenCode.status, 409);
+    assert.equal(takenCode.data.error, 'El código CUN ya es de Club Universitario.');
+
     // The delegation is required ("Independiente" if none).
     const noDelegation = await call('POST', '/participantes', {
       name: 'Sin Liga',

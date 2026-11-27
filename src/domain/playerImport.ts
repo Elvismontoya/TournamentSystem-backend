@@ -4,7 +4,7 @@
 // a header row is read as "name, delegation, ranking". For now only the individual event is
 // imported: rows without an X in IND are skipped, and DB/DX/TEAM are ignored. Pure functions.
 
-import { INDIVIDUAL_ONLY, type Gender, type NewPlayer } from './players.ts';
+import { delegationCodeOf, INDIVIDUAL_ONLY, type Gender, type NewPlayer } from './players.ts';
 
 type Column =
   'bib' | 'name' | 'delegation' | 'code' | 'gender' | 'individual' | 'category' | 'ranking';
@@ -150,8 +150,9 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
 
     players.push({
       name,
-      // The code is the league's short name: used when the league is empty.
+      // The code is the league's short name: also used as the name when the league is empty.
       delegation: cell('delegation') || cell('code'),
+      delegationCode: delegationCodeOf(cell('code')),
       ranking: rankingText === '' ? null : Number(rankingText),
       ...(bib === undefined ? {} : { bib }),
       gender,

@@ -25,6 +25,11 @@ export interface Player {
   bib: number;
   /** Delegation, league, club or team the player represents. */
   delegation: string;
+  /**
+   * Short code of the delegation ("ANT" for ANTIOQUIA), as in the federation's lists: the same
+   * for everyone of that delegation in the tournament. Null if not given.
+   */
+  delegationCode: string | null;
   ranking: number | null;
   gender: Gender | null;
   /** Age category ("Sub 13", "Mayores"…), or null if not given. */
@@ -92,10 +97,54 @@ export function nextFreeBib(players: Player[], taken: number[] = []): number {
   return bib;
 }
 
+/** Longest delegation code. */
+export const MAX_CODE_LENGTH = 10;
+
+/** A delegation code as stored: trimmed and uppercase; null when empty. */
+export function delegationCodeOf(text: string | null | undefined): string | null {
+  const code = (text ?? '').trim().toLocaleUpperCase('es');
+  return code === '' ? null : code;
+}
+
+/** Delegation name compared ignoring case, accents and extra spaces. */
+function nameKey(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLocaleLowerCase('es')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Why a delegation and its code don't match the players already registered: a code belongs
+ * to one delegation, and a delegation has one code. Null when they match (or there's no code).
+ */
+export function delegationCodeConflict(
+  players: Pick<Player, 'delegation' | 'delegationCode'>[],
+  delegation: string,
+  code: string | null,
+): string | null {
+  const name = nameKey(delegation);
+  for (const other of players) {
+    if (other.delegationCode === null) continue;
+    const sameName = nameKey(other.delegation) === name;
+    if (code !== null && other.delegationCode === code && !sameName) {
+      return `el código ${code} ya es de ${other.delegation}`;
+    }
+    if (sameName && code !== null && other.delegationCode !== code) {
+      return `${other.delegation} ya tiene el código ${other.delegationCode}`;
+    }
+  }
+  return null;
+}
+
 /** A player to register: the Nr. is optional (the next free one is used). */
 export interface NewPlayer {
   name: string;
   delegation: string;
+  /** Left out or null: no code. */
+  delegationCode?: string | null;
   ranking: number | null;
   bib?: number;
   gender?: Gender | null;
