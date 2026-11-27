@@ -47,22 +47,90 @@ export function bracketSize(entrants: number): number {
  */
 export function seedPositions(size: number, count: number, random = Math.random): number[] {
   const positions: number[] = [];
-  if (count >= 1) positions.push(1);
-  if (count >= 2) positions.push(size);
-  for (let tier = 2; positions.length < count && size / tier >= 2; tier *= 2) {
-    const step = size / tier;
-    const tierPositions: number[] = [];
-    for (let i = 0; i < tier / 2; i++) {
-      tierPositions.push((2 * i + 1) * step, (2 * i + 1) * step + 1);
-    }
-    positions.push(...shuffle(tierPositions, random).slice(0, count - positions.length));
+  for (const tier of seedTiers(size)) {
+    if (positions.length >= count) break;
+    positions.push(...shuffle(tier, random).slice(0, count - positions.length));
   }
   return positions;
 }
 
+/**
+ * The seed positions (1-based) of a bracket of `size`, tier by tier: [1], [size], then the
+ * middle (size/2, size/2+1), the quarter boundaries, the eighth boundaries…
+ */
+function seedTiers(size: number): number[][] {
+  const tiers = size >= 2 ? [[1], [size]] : [[1]];
+  for (let tier = 2; size / tier >= 2; tier *= 2) {
+    const step = size / tier;
+    const positions: number[] = [];
+    for (let i = 0; i < tier / 2; i++) positions.push((2 * i + 1) * step, (2 * i + 1) * step + 1);
+    tiers.push(positions);
+  }
+  return tiers;
+}
+
+/**
+ * Round (0 = first) in which the players at two positions (0-based) would meet: 1 and 2 in
+ * the first round, 1 and 4 in the second… 1 and the last position only in the final.
+ */
+const meetingRound = (a: number, b: number) => Math.floor(Math.log2(a ^ b));
+
 type QualifierSlot = Extract<BracketSlot, { kind: 'qualifier' }>;
 /** Who holds a qualifier slot, or null while the group isn't decided. */
 export type SlotPlayer = (slot: QualifierSlot) => Player | null;
+
+/**
+ * Positions (1-based, by group) of the group winners: winner of group 1 at the top, group 2
+ * at the bottom, and each next tier (groups 3-4, 5-8, 9-16…) drawn into its seed positions.
+ * Winners of the same delegation are kept as far apart as the tiers allow: each goes where
+ * it would meet a teammate (another winner of its delegation) as late as possible, so the
+ * winners of groups 3 and 4 go to the half without their teammate of group 1 or 2, the next
+ * tier to another quarter… Without teammates (or unknown players) the draw is random.
+ */
+function placeGroupWinners(
+  size: number,
+  groupCount: number,
+  random: () => number,
+  playerOf: SlotPlayer,
+): number[] {
+  const positions: number[] = [];
+  const winnerOf = (groupIndex: number) => playerOf({ kind: 'qualifier', place: 1, groupIndex });
+  /** Placed winners of the same delegation as a group's winner. */
+  const teammates = (groupIndex: number) => {
+    const winner = winnerOf(groupIndex);
+    if (!winner) return [];
+    return positions.flatMap((position, other) => {
+      const rival = winnerOf(other);
+      return rival && sameDelegation(winner, rival) ? [position] : [];
+    });
+  };
+  /** How late a group's winner would meet a teammate from `position` (higher is better). */
+  const separation = (groupIndex: number, position: number) =>
+    Math.min(size, ...teammates(groupIndex).map((other) => meetingRound(position - 1, other - 1)));
+
+  let next = 0;
+  for (const tier of seedTiers(size)) {
+    if (next >= groupCount) break;
+    const groups = Array.from(
+      { length: Math.min(tier.length, groupCount - next) },
+      (_, index) => next + index,
+    );
+    next += groups.length;
+    const free = shuffle(tier, random);
+    // Those with more teammates already placed choose first.
+    const order = groups.toSorted((a, b) => teammates(b).length - teammates(a).length);
+    for (const groupIndex of order) {
+      let best = 0;
+      free.forEach((position, index) => {
+        if (separation(groupIndex, position) > separation(groupIndex, free[best] ?? position)) {
+          best = index;
+        }
+      });
+      positions[groupIndex] = free.splice(best, 1).at(0) ?? 1;
+    }
+  }
+  return positions;
+}
 
 /** Position (0-based) of the first-round opponent of `index`. */
 const opponentIndex = (index: number) => (index % 2 === 0 ? index + 1 : index - 1);
@@ -94,7 +162,9 @@ function firstRoundClashes(slots: (BracketSlot | null)[], playerOf: SlotPlayer):
  * drawn into the half OPPOSITE to its own group winner, so they can only meet in the final.
  * When the bracket isn't full, the best seeds get byes.
  * Players already known (`playerOf`, groups finished) are kept apart from their own
- * delegation in the first round whenever the draw allows it.
+ * delegation: group winners as far apart as their seed positions allow (different half,
+ * different quarter…), and runners-up out of a first-round match with their delegation
+ * whenever the draw allows it.
  */
 export function drawKnockout(
   groupCount: number,
@@ -106,7 +176,7 @@ export function drawKnockout(
   const slots = Array.from({ length: size }, (): BracketSlot | null => null);
   const half = (position: number) => (position <= size / 2 ? 0 : 1);
 
-  const winnerPositions = seedPositions(size, groupCount, random);
+  const winnerPositions = placeGroupWinners(size, groupCount, random, playerOf);
   winnerPositions.forEach((position, groupIndex) => {
     slots[position - 1] = { kind: 'qualifier', place: 1, groupIndex };
   });

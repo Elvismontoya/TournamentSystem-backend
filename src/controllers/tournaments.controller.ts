@@ -213,6 +213,16 @@ export const setGroupPlayers: RequestHandler = (request, response) => {
   );
 };
 
+export const setTieOrder: RequestHandler = (request, response) => {
+  const { playerIds } = body(request);
+  if (!Array.isArray(playerIds) || !playerIds.every((value) => typeof value === 'string')) {
+    throw new HttpError(400, '«playerIds» debe ser una lista de ids (vacía para quitar el orden).');
+  }
+  response.json(
+    service.setTieOrder(id(request), category(request), intParam(request, 'groupIndex'), playerIds),
+  );
+};
+
 export const updateSet: RequestHandler = (request, response) => {
   const data = body(request);
   response.json(

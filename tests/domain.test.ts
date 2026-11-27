@@ -26,6 +26,7 @@ import {
   nextMatchOf,
   playKnockout,
   seedPositions,
+  type BracketSlot,
   type KnockoutDraw,
 } from '../src/domain/knockout.ts';
 import { DEFAULT_RULES } from '../src/domain/groupStage.ts';
@@ -361,6 +362,53 @@ describe('tabla del grupo', () => {
     );
   });
 
+  it('triple empate sin resolver: el orden lo define el organizador (sorteo)', () => {
+    // 1, 2 and 3 beat each other in a circle by W.O. and all beat 4: everything is equal.
+    // Order: 1-3, 2-4, 1-2, 3-4, 1-4, 2-3.
+    const results = resultsFor([[], [], [], [], [], []], {
+      0: 1, // 1 beats 3
+      1: 1, // 2 beats 4
+      2: 0, // 2 beats 1
+      3: 1, // 3 beats 4
+      4: 1, // 1 beats 4
+      5: 0, // 3 beats 2
+    });
+    const open = computeGroupTable(group, 0, results);
+    assert.equal(open.ties[0]?.decidedBy, 'unresolved');
+    // Only the matches among the three count: each is 3-3 in sets and 2 points (the
+    // 3-0 wins against player 4 aren't there).
+    assert.deepEqual(
+      open.ties[0]?.players.map((stats) => [stats.matchPoints, stats.setsWon, stats.setsLost]),
+      [
+        [2, 3, 3],
+        [2, 3, 3],
+        [2, 3, 3],
+      ],
+    );
+    assert.deepEqual(getQualifiers(group, 0, results, 2), [null, null]);
+
+    // The draw: 3, then 1, then 2.
+    const drawn: Group = { ...group, tieOrder: ['p3', 'p1', 'p2'] };
+    const { rows, ties } = computeGroupTable(drawn, 0, results);
+    assert.equal(ties[0]?.decidedBy, 'draw');
+    assert.deepEqual(
+      rows.map((row) => [row.player.bib, row.position, row.tieUnresolved]),
+      [
+        [1, 2, false],
+        [2, 3, false],
+        [3, 1, false],
+        [4, 4, false],
+      ],
+    );
+    assert.deepEqual(
+      getQualifiers(drawn, 0, results, 2).map((row) => row?.player.bib),
+      [3, 1],
+    );
+    // An order that leaves one of them out doesn't apply.
+    const partial = computeGroupTable({ ...group, tieOrder: ['p3', 'p1'] }, 0, results);
+    assert.equal(partial.ties[0]?.decidedBy, 'unresolved');
+  });
+
   it('sin terminar el grupo no hay clasificados', () => {
     const results = resultsFor([score(3, 0)]);
     assert.deepEqual(getQualifiers(group, 0, results, 2), [null, null]);
@@ -564,6 +612,52 @@ describe('llaves', () => {
       const opponent = draw.slots[second % 2 === 0 ? second + 1 : second - 1];
       assert.notDeepEqual(opponent, { kind: 'qualifier', place: 1, groupIndex: 1 });
     }
+  });
+
+  it('primeros de grupo de la misma delegación: lo más lejos posible en el cuadro', () => {
+    // Winners of groups 1 and 3 (and 7 with 8 groups) are from Antioquia; the rest each from
+    // their own club.
+    const antioquia = new Set([0, 2, 6]);
+    const playerOf = (slot: { place: 1 | 2; groupIndex: number }): Player => ({
+      ...player(slot.groupIndex * 10 + slot.place),
+      delegation:
+        slot.place === 1 && antioquia.has(slot.groupIndex)
+          ? 'Antioquia'
+          : `Club ${String(slot.groupIndex)}-${String(slot.place)}`,
+    });
+    const positionOf = (slots: BracketSlot[], groupIndex: number) =>
+      slots.findIndex(
+        (slot) => slot.kind === 'qualifier' && slot.place === 1 && slot.groupIndex === groupIndex,
+      );
+    for (let run = 0; run < 300; run++) {
+      // 4 groups (bracket of 8): the 1.º G3 goes to the bottom half, away from the 1.º G1.
+      const four = drawKnockout(4, Math.random, playerOf);
+      assert.deepEqual(four.warnings, []);
+      assert.ok(positionOf(four.slots, 2) >= four.size / 2, 'G3 en la mitad de abajo');
+
+      // 8 groups (bracket of 16): G3 in the other half from G1, and G7 in the quarter that
+      // has neither of them.
+      const eight = drawKnockout(8, Math.random, playerOf);
+      const quarter = (groupIndex: number) =>
+        Math.floor(positionOf(eight.slots, groupIndex) / (eight.size / 4));
+      assert.ok(positionOf(eight.slots, 2) >= eight.size / 2, 'G3 en la mitad de abajo');
+      assert.notEqual(quarter(6), quarter(0));
+      assert.notEqual(quarter(6), quarter(2));
+    }
+  });
+
+  it('sin delegaciones repetidas, los primeros 3 y 4 se sortean (cualquiera puede ir arriba)', () => {
+    const tops = new Set<number>();
+    for (let run = 0; run < 200; run++) {
+      const draw = drawKnockout(4);
+      tops.add(
+        draw.slots.findIndex(
+          (slot) => slot.kind === 'qualifier' && slot.place === 1 && slot.groupIndex === 2,
+        ),
+      );
+    }
+    // The 1.º G3 lands at position 4 or 5 (0-based 3 or 4), both seen.
+    assert.deepEqual([...tops].toSorted(), [3, 4]);
   });
 
   it('con 3 grupos (cuadro de 8) los 2 mejores primeros pasan con bye', () => {

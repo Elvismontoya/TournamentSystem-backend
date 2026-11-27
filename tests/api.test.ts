@@ -255,19 +255,10 @@ describe('API del torneo', () => {
     assert.equal((await call('DELETE', `/participantes/${newcomer.id}`)).status, 404);
   });
 
-  it('sortea las llaves y mueve una posición a mano', async () => {
-    const drawn = (await call('POST', '/llaves/sorteo')).data as unknown as View;
-    assert.ok(drawn.knockout);
-    assert.equal(drawn.knockout.size, 16);
-    assert.deepEqual(drawn.knockout.warnings, []);
-
-    const moved = await call('PUT', '/llaves/posiciones/2', {
-      slot: { kind: 'qualifier', place: 2, groupIndex: 0 },
-    });
-    const knockout = (moved.data as unknown as View).knockout;
-    assert.ok(knockout);
-    assert.deepEqual(knockout.slots[1], { kind: 'qualifier', place: 2, groupIndex: 0 });
-    assert.ok(knockout.warnings.some((warning) => warning.includes('grupo 1')));
+  it('no deja sortear las llaves mientras haya grupos sin terminar', async () => {
+    const early = await call('POST', '/llaves/sorteo');
+    assert.equal(early.status, 409);
+    assert.match(String(early.data.error), /aún no termina/);
   });
 });
 
@@ -375,15 +366,7 @@ describe('Llaves: resultados y avance', () => {
   const knockoutPath = (match: { round: number; index: number }) =>
     `/llaves/rondas/${String(match.round)}/partidos/${String(match.index)}`;
 
-  it('no deja cargar un partido sin sus dos jugadores', async () => {
-    const view = (await call('GET', '')).data as unknown as KnockoutResponse;
-    const waiting = view.knockout.rounds[0].find((match) => !match.playable);
-    assert.ok(waiting);
-    const blocked = await call('PUT', `${knockoutPath(waiting)}/wo`, { absent: 1 });
-    assert.equal(blocked.status, 409);
-  });
-
-  it('al terminar los grupos, el ganador avanza a la ronda siguiente', async () => {
+  it('al terminar los grupos se sortean las llaves y se mueve una posición a mano', async () => {
     // Close every group match: the second player never shows up.
     const groups = ((await call('GET', '')).data as unknown as KnockoutResponse).groupStage.groups;
     for (const [groupIndex, group] of groups.entries()) {
@@ -393,6 +376,34 @@ describe('Llaves: resultados y avance', () => {
         });
       }
     }
+    const drawn = (await call('POST', '/llaves/sorteo')).data as unknown as View;
+    assert.ok(drawn.knockout);
+    assert.equal(drawn.knockout.size, 16);
+    assert.deepEqual(drawn.knockout.warnings, []);
+
+    const moved = await call('PUT', '/llaves/posiciones/2', {
+      slot: { kind: 'qualifier', place: 2, groupIndex: 0 },
+    });
+    const knockout = (moved.data as unknown as View).knockout;
+    assert.ok(knockout);
+    assert.deepEqual(knockout.slots[1], { kind: 'qualifier', place: 2, groupIndex: 0 });
+    assert.ok(knockout.warnings.some((warning) => warning.includes('grupo 1')));
+
+    // Drawn again (no results yet): the hand move is gone.
+    const redrawn = (await call('POST', '/llaves/sorteo')).data as unknown as View;
+    assert.deepEqual(redrawn.knockout?.warnings, []);
+  });
+
+  it('no deja cargar un partido sin sus dos jugadores', async () => {
+    const view = (await call('GET', '')).data as unknown as KnockoutResponse;
+    // A next-round match still waits for its players.
+    const waiting = view.knockout.rounds.flat().find((match) => !match.playable);
+    assert.ok(waiting);
+    const blocked = await call('PUT', `${knockoutPath(waiting)}/wo`, { absent: 1 });
+    assert.equal(blocked.status, 409);
+  });
+
+  it('el ganador avanza a la ronda siguiente', async () => {
     let view = (await call('GET', '')).data as unknown as KnockoutResponse;
     const first = view.knockout.rounds[0].find((match) => match.playable);
     assert.ok(first);
@@ -709,6 +720,65 @@ describe('Crear torneo', () => {
     assert.equal(sub11View.champion?.name, first.player.name);
     const knockout = await request('POST', `${id}${sub11}/llaves/sorteo`);
     assert.equal(knockout.status, 409);
+  });
+
+  it('un empate que nada desempata se resuelve con el orden del sorteo', async () => {
+    const created = await request('POST', '', { ...wizard, name: 'Copa Desempate' });
+    const id = `/${(created.data as { id: string }).id}`;
+    for (const name of ['Ana', 'Bea', 'Caro']) {
+      await request('POST', `${id}/participantes`, {
+        name,
+        delegation: 'Club',
+        ranking: null,
+        category: 'Sub 11',
+      });
+    }
+    const drawn = await request('POST', `${id}${sub11}/grupos/sorteo`, { groupSize: 3 });
+    const players = (
+      categoryOf(drawn.data, 'Sub 11 · Mixto')?.groupStage?.groups[0]?.players as unknown as {
+        id: string;
+      }[]
+    ).map((player) => player.id);
+    const tiePath = `${id}${sub11}/grupos/0/desempate`;
+
+    // Before the group ends there's no tie to settle.
+    assert.equal((await request('PUT', tiePath, { playerIds: players })).status, 409);
+
+    // Order 1-3, 1-2, 2-3: everyone beats one and loses to another by W.O.: all equal.
+    let data: Record<string, unknown> = {};
+    for (const [match, absent] of [
+      [0, 1],
+      [1, 0],
+      [2, 0],
+    ] as const) {
+      data = (
+        await request('PUT', `${id}${sub11}/grupos/0/partidos/${String(match)}/wo`, { absent })
+      ).data;
+    }
+    type TieGroup = {
+      qualifiers: ({ id: string } | null)[];
+      qualificationPending: boolean;
+      table: { ties: { decidedBy: string }[] };
+    };
+    const groupOf = (view: Record<string, unknown>) =>
+      categoryOf(view, 'Sub 11 · Mixto')?.groupStage?.groups[0] as unknown as TieGroup;
+    assert.equal(groupOf(data).table.ties[0]?.decidedBy, 'unresolved');
+
+    // Only those exact players, all of them.
+    const [first, second, third] = players;
+    assert.ok(first && second && third);
+    assert.equal((await request('PUT', tiePath, { playerIds: [first, second] })).status, 400);
+
+    const settled = await request('PUT', tiePath, { playerIds: [third, first, second] });
+    assert.equal(settled.status, 200);
+    const group = groupOf(settled.data);
+    assert.equal(group.table.ties[0]?.decidedBy, 'draw');
+    assert.equal(group.qualificationPending, false);
+    assert.equal(group.qualifiers[0]?.id, third);
+
+    // An empty list removes the drawn order.
+    const cleared = await request('PUT', tiePath, { playerIds: [] });
+    assert.equal(groupOf(cleared.data).table.ties[0]?.decidedBy, 'unresolved');
   });
 
   it('las ramas también se separan: masculino y femenino juegan aparte', async () => {

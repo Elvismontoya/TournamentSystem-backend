@@ -3,18 +3,22 @@
 
 import {
   anyResults,
+  computeGroupTable,
+  countFinished,
   DEFAULT_GROUP_SIZE,
   DEFAULT_RULES,
   drawGroups,
   emptySets,
   groupCountFor,
   locatePlayer,
+  matchCount,
   matchKey,
   MAX_GROUP_SIZE,
   MIN_GROUP_SIZE,
   pairingsFor,
   replaceGroupPlayers,
   setsToWin,
+  type Group,
   type GroupRules,
   type MatchResult,
   type Results,
@@ -902,6 +906,59 @@ export function setGroupPlayers(
   return saveScope(owner, tournament);
 }
 
+/**
+ * Order of a tie no criterion could break, as the organizer drew it (best first): it decides
+ * the positions (and who qualifies) among those players. `playerIds` must be exactly the
+ * players of such a tie in a finished group; an empty list removes the drawn order.
+ */
+export function setTieOrder(
+  tournamentId: string,
+  category: string,
+  groupIndex: number,
+  playerIds: string[],
+): TournamentView {
+  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  const groups = requireGroups(tournament);
+  requireGroupStageOpen(tournament);
+  const group = Number.isInteger(groupIndex) ? groups[groupIndex] : undefined;
+  if (!group) throw new HttpError(404, 'Grupo no encontrado.');
+  const { results, settings } = tournament;
+
+  if (playerIds.length === 0) {
+    delete group.tieOrder;
+    return saveScope(owner, tournament);
+  }
+  if (countFinished(group, groupIndex, results, settings.groupRules) < matchCount(group)) {
+    throw new HttpError(409, 'Termina los partidos del grupo antes de definir el desempate.');
+  }
+  // The ties as they are without any drawn order: the players must form one nothing breaks.
+  const { rows } = computeGroupTable(
+    { ...group, tieOrder: [] },
+    groupIndex,
+    results,
+    settings.groupRules,
+  );
+  const tied = rows.filter((row) => playerIds.includes(row.player.id));
+  const tiePoints = tied.at(0)?.points;
+  const sameTie =
+    new Set(playerIds).size === playerIds.length &&
+    tied.length === playerIds.length &&
+    tied.every((row) => row.tieUnresolved && row.points === tiePoints) &&
+    rows.filter((row) => row.tieUnresolved && row.points === tiePoints).length === tied.length;
+  if (playerIds.length < 2 || !sameTie) {
+    throw new HttpError(
+      400,
+      'Esos jugadores no forman un empate sin resolver: el orden por sorteo solo se define para un empate que ningún criterio desempata.',
+    );
+  }
+  // Other drawn ties of the group stay as they were.
+  group.tieOrder = [
+    ...(group.tieOrder ?? []).filter((id) => !playerIds.includes(id)),
+    ...playerIds,
+  ];
+  return saveScope(owner, tournament);
+}
+
 function requireMatch(tournament: CategoryScope, groupIndex: number, matchIndex: number): string {
   const groups = requireGroups(tournament);
   requireGroupStageOpen(tournament);
@@ -1071,6 +1128,33 @@ function requireKnockoutNotStarted(tournament: CategoryScope): void {
   }
 }
 
+/**
+ * The bracket is drawn once every group is over and its qualifiers are decided: only then is
+ * it known who is 1.º and 2.º (and of which delegation), so they can be kept apart.
+ */
+function requireGroupsFinished(tournament: CategoryScope, groups: Group[]): void {
+  const { results, settings } = tournament;
+  const playerOf = slotPlayerOf(tournament);
+  groups.forEach((group, groupIndex) => {
+    const finished = countFinished(group, groupIndex, results, settings.groupRules);
+    const total = matchCount(group);
+    if (finished < total) {
+      throw new HttpError(
+        409,
+        `El Grupo ${group.name} aún no termina (${String(finished)} de ${String(total)} partidos): las llaves se sortean cuando terminan todos los grupos.`,
+      );
+    }
+    for (let place = 1; place <= settings.qualifiersPerGroup; place++) {
+      if (!playerOf({ kind: 'qualifier', place: place === 1 ? 1 : 2, groupIndex })) {
+        throw new HttpError(
+          409,
+          `El Grupo ${group.name} tiene un empate sin resolver en los clasificados: resuélvelo antes de sortear las llaves.`,
+        );
+      }
+    }
+  });
+}
+
 export function drawTournamentKnockout(tournamentId: string, category: string): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
   const groups = requireGroups(tournament);
@@ -1081,7 +1165,9 @@ export function drawTournamentKnockout(tournamentId: string, category: string): 
     );
   }
   requireKnockoutNotStarted(tournament);
-  // Qualifiers already known are kept apart from their delegation in the first round.
+  requireGroupsFinished(tournament, groups);
+  // Qualifiers are kept apart from their delegation: group winners as far apart as their
+  // seed positions allow, runners-up out of first-round matches with it.
   tournament.knockout = drawKnockout(
     groups.length,
     Math.random,

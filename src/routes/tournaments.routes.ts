@@ -27,6 +27,7 @@ tournamentsRouter.delete(`${base}/participantes/:playerId`, controller.removePla
 tournamentsRouter.get(`${stage}/grupos/vista-previa`, controller.previewGroupDraw);
 tournamentsRouter.post(`${stage}/grupos/sorteo`, controller.drawGroups);
 tournamentsRouter.put(`${stage}/grupos/:groupIndex/jugadores`, controller.setGroupPlayers);
+tournamentsRouter.put(`${stage}/grupos/:groupIndex/desempate`, controller.setTieOrder);
 tournamentsRouter.put(
   `${stage}/grupos/:groupIndex/partidos/:matchIndex/sets/:setIndex`,
   controller.updateSet,

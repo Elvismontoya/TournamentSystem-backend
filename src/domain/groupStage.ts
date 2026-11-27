@@ -8,6 +8,11 @@ export interface Group {
   name: string;
   /** Index + 1 is the player's number inside the group (1 = seeded player). */
   players: Player[];
+  /**
+   * Order (player ids, best first) drawn by the organizer for a tie no criterion could
+   * break. Used only for a tie whose players are all in it.
+   */
+  tieOrder?: string[];
 }
 
 /** Points of one set: [first player, second player]; null = not entered yet. */
@@ -506,8 +511,11 @@ export interface StandingRow {
   tieUnresolved: boolean;
 }
 
-/** Criterion that broke a tie, or 'unresolved' when every criterion was equal. */
-export type TieCriterion = 'matchPoints' | 'sets' | 'points' | 'unresolved';
+/**
+ * Criterion that broke a tie: 'draw' when every criterion was equal and the organizer set the
+ * order (by a draw); 'unresolved' while that order is missing.
+ */
+export type TieCriterion = 'matchPoints' | 'sets' | 'points' | 'draw' | 'unresolved';
 
 /** Results of the tied players counting only the matches played between them. */
 export interface TieStats {
@@ -580,12 +588,14 @@ function compareRatio(aWon: number, aLost: number, bWon: number, bLost: number):
   return bWon * aLost - aWon * bLost;
 }
 
-const TIE_CRITERIA: [Exclude<TieCriterion, 'unresolved'>, (a: TieStats, b: TieStats) => number][] =
-  [
-    ['matchPoints', (a, b) => b.matchPoints - a.matchPoints],
-    ['sets', (a, b) => compareRatio(a.setsWon, a.setsLost, b.setsWon, b.setsLost)],
-    ['points', (a, b) => compareRatio(a.pointsWon, a.pointsLost, b.pointsWon, b.pointsLost)],
-  ];
+const TIE_CRITERIA: [
+  Exclude<TieCriterion, 'draw' | 'unresolved'>,
+  (a: TieStats, b: TieStats) => number,
+][] = [
+  ['matchPoints', (a, b) => b.matchPoints - a.matchPoints],
+  ['sets', (a, b) => compareRatio(a.setsWon, a.setsLost, b.setsWon, b.setsLost)],
+  ['points', (a, b) => compareRatio(a.pointsWon, a.pointsLost, b.pointsWon, b.pointsLost)],
+];
 
 /**
  * ITTF tie-break: order tied players using ONLY the matches between them —
@@ -597,6 +607,8 @@ function resolveTie(
   players: StandingRow[],
   decided: DecidedMatch[],
   rules: GroupRules,
+  /** The organizer's order for a tie nothing breaks (the group's `tieOrder`). */
+  tieOrder: string[] = [],
 ): { order: StandingRow[]; decidedBy: TieCriterion } {
   const stats = statsBetween(players, decided, rules);
   const criteria = TIE_CRITERIA.filter(
@@ -620,12 +632,23 @@ function resolveTie(
             bucket.map((entry) => entry.row),
             decided,
             rules,
+            tieOrder,
           ).order,
     );
     return { order, decidedBy: criterion };
   }
 
-  // Nothing separates them: mark as unresolved (to be settled by a draw); keep ranking order.
+  // Nothing separates them: the order the organizer drew, when it covers all of them.
+  const drawn = players.map((row) => tieOrder.indexOf(row.player.id));
+  if (drawn.every((index) => index !== -1)) {
+    return {
+      order: players.toSorted(
+        (a, b) => tieOrder.indexOf(a.player.id) - tieOrder.indexOf(b.player.id),
+      ),
+      decidedBy: 'draw',
+    };
+  }
+  // Otherwise it's unresolved (to be settled by a draw); keep ranking order meanwhile.
   for (const row of players) row.tieUnresolved = true;
   return {
     order: players.toSorted((a, b) => (b.player.ranking ?? 0) - (a.player.ranking ?? 0)),
@@ -694,7 +717,7 @@ export function computeGroupTable(
       ranked.push(...tied.toSorted((a, b) => (b.player.ranking ?? 0) - (a.player.ranking ?? 0)));
       continue;
     }
-    const { order, decidedBy } = resolveTie(tied, decided, rules);
+    const { order, decidedBy } = resolveTie(tied, decided, rules, group.tieOrder);
     ranked.push(...order);
     const stats = statsBetween(tied, decided, rules);
     ties.push({
@@ -782,7 +805,7 @@ export function replaceGroupPlayers(
   groupIndex: number,
   players: Player[],
 ): { groups: Group[]; touched: number[] } {
-  const next = groups.map((group) => ({ ...group, players: [...group.players] }));
+  const next = groups.map((group): Group => ({ ...group, players: [...group.players] }));
   const target = next[groupIndex];
   const leaving = target.players.filter((player) => !players.includes(player));
   const touched = new Set([groupIndex]);
@@ -797,6 +820,8 @@ export function replaceGroupPlayers(
     touched.add(origin.groupIndex);
   }
   target.players = players;
+  // Their players changed: a tie order drawn by hand no longer applies.
+  for (const index of touched) delete next[index]?.tieOrder;
   return { groups: next, touched: [...touched] };
 }
 
