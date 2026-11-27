@@ -96,11 +96,18 @@ export function groupCountFor(players: number, size: number): number {
   return Math.max(1, Math.floor(players / size));
 }
 
-/** Sizes of each group when `players` are dealt into `groupCount` groups. */
+/**
+ * Sizes of each group when `players` are dealt into `groupCount` groups. When they don't
+ * divide evenly, the groups with one player more are the LAST ones (16 in 5 groups: 3, 3,
+ * 3, 3, 4), as in the federation's draws: the top seeds' groups are the smallest.
+ */
 export function groupSizes(players: number, groupCount: number): number[] {
   const base = Math.floor(players / groupCount);
   const extra = players % groupCount;
-  return Array.from({ length: groupCount }, (_, index) => base + (index < extra ? 1 : 0));
+  return Array.from(
+    { length: groupCount },
+    (_, index) => base + (index >= groupCount - extra ? 1 : 0),
+  );
 }
 
 /**

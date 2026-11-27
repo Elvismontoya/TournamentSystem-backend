@@ -85,7 +85,10 @@ describe('orden de partidos', () => {
 describe('cantidad y tamaño de grupos', () => {
   it('ningún grupo pasa del tamaño elegido', () => {
     assert.deepEqual(groupSizes(16, groupCountFor(16, 5)), [4, 4, 4, 4]);
-    assert.deepEqual(groupSizes(16, groupCountFor(16, 6)), [6, 5, 5]);
+    // Uneven: the groups with one more player are the last ones.
+    assert.deepEqual(groupSizes(16, groupCountFor(16, 6)), [5, 5, 6]);
+    assert.deepEqual(groupSizes(16, 5), [3, 3, 3, 3, 4]);
+    assert.deepEqual(groupSizes(23, 7), [3, 3, 3, 3, 3, 4, 4]);
     for (let players = 9; players <= 64; players++) {
       for (let size = 3; size <= 6; size++) {
         const sizes = groupSizes(players, groupCountFor(players, size));

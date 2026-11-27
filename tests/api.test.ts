@@ -149,7 +149,8 @@ describe('API del torneo', () => {
 
   it('vista previa y sorteo de grupos', async () => {
     const preview = await call('GET', '/grupos/vista-previa?tamano=4');
-    assert.deepEqual(preview.data.sizes, [4, 4, 4, 4, 3]);
+    // 19 players in groups of 4: the smaller group is the first one, the bigger ones last.
+    assert.deepEqual(preview.data.sizes, [3, 4, 4, 4, 4]);
 
     const invalid = await call('POST', '/grupos/sorteo', { groupSize: 9 });
     assert.equal(invalid.status, 400);
