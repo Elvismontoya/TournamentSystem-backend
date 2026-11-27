@@ -123,6 +123,11 @@ export interface KnockoutView extends KnockoutDraw {
   /** Matches with two players, and how many of them are finished. */
   playable: number;
   played: number;
+  /**
+   * Matches of the group stage: match IDs are unique in the competition, group matches
+   * first (1…groupMatches), so the bracket's go on from groupMatches + 1.
+   */
+  groupMatches: number;
 }
 
 export interface MatchView {
@@ -337,6 +342,7 @@ function knockoutOf(tournament: CategoryScope): KnockoutView | null {
     hasResults: anyResults(tournament.knockoutResults),
     playable: all.filter((match) => match.playable).length,
     played: all.filter((match) => match.playable && match.summary.finished).length,
+    groupMatches: (tournament.groups ?? []).reduce((sum, group) => sum + matchCount(group), 0),
   };
 }
 
