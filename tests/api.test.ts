@@ -147,6 +147,29 @@ describe('API del torneo', () => {
     assert.equal((imported.data.view as View).players.length, 19);
   });
 
+  it('importar sobre inscritos: no duplica y los Nr. ocupados siguen después del último', async () => {
+    // Registered: Nr. 1 to 19 (Ana Gómez among them).
+    const preview = await call('POST', '/participantes/importar', {
+      text: 'Nr, Nombre, Delegación, Género\n7, Nuevo Uno, Club Sur, M\n50, Nuevo Dos, Club Sur, M\n, Nuevo Tres, Club Sur, M\n3, ana gomez, Club Sur, M',
+      dryRun: true,
+    });
+    assert.deepEqual(preview.data.errors, []);
+    // Ana Gómez is already registered: not added again.
+    assert.equal(preview.data.skippedExisting, 1);
+    // Nr. 7 is taken: the next after the highest (50, kept from the file); no Nr.: the next one.
+    assert.deepEqual(
+      (preview.data.players as { name: string; bib: number }[]).map(({ name, bib }) => [name, bib]),
+      [
+        ['Nuevo Uno', 51],
+        ['Nuevo Dos', 50],
+        ['Nuevo Tres', 52],
+      ],
+    );
+    assert.deepEqual(preview.data.notices, [
+      'Nuevo Uno: el Nr. 7 ya es de Carlos Silva; se le asigna el Nr. 51.',
+    ]);
+  });
+
   it('vista previa y sorteo de grupos', async () => {
     const preview = await call('GET', '/grupos/vista-previa?tamano=4');
     // 19 players in groups of 4: the smaller group is the first one, the bigger ones last.
@@ -688,19 +711,85 @@ describe('Crear torneo', () => {
       ['3', 'Iris', 'JERICÓ', 'F', 'X', 'SUB11'],
     ];
     const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
-    // "SUB11" is the tournament's "Sub 11"; the other two still need a decision.
-    assert.equal((preview.data.errors as string[]).length, 2);
+    // "SUB11" is "Sub 11" and PREJUVENIL "Sub 13", both the tournament's; JUVENIL is "Sub 15",
+    // which it doesn't have: it still needs a decision.
+    assert.equal((preview.data.errors as string[]).length, 1);
     const imported = await request('POST', `${id}/participantes/importar`, {
       rows,
-      categoryMap: { PREJUVENIL: 'Sub 11', JUVENIL: null },
+      categoryMap: { 'Sub 15': null },
     });
     assert.equal(imported.status, 201);
     const players = (imported.data.view as { players: { name: string; category: string }[] })
       .players;
     assert.deepEqual(players.map((player) => `${player.name}: ${player.category}`).toSorted(), [
-      'Gabi: Sub 11',
+      'Gabi: Sub 13',
       'Iris: Sub 11',
     ]);
+  });
+
+  it('al importar, las X de SUB 11, SUB 13… inscriben al jugador en esas categorías también', async () => {
+    const id = '/copa-sub-13-nandu-2';
+    const rows = [
+      ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13', 'SUB 15'],
+      ['Jose Ruiz', 'ANDES', 'M', 'X', 'SUB11', 'X', 'X', 'X'],
+    ];
+    const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
+    // Sub 15 isn't one of the tournament's categories: that X is ignored, with a notice.
+    assert.deepEqual(preview.data.errors, []);
+    assert.deepEqual(preview.data.notices, [
+      'Sub 15: no es categoría de este torneo; esas X no se tienen en cuenta.',
+    ]);
+    const imported = await request('POST', `${id}/participantes/importar`, { rows });
+    assert.equal(imported.status, 201);
+    const view = imported.data.view as {
+      players: { name: string; category: string; categories: string[] }[];
+      categories: { name: string; registered: number }[];
+    };
+    const jose = view.players.find((player) => player.name === 'Jose Ruiz');
+    assert.ok(jose);
+    assert.equal(jose.category, 'Sub 11');
+    assert.deepEqual(jose.categories, ['Sub 11', 'Sub 13']);
+    // He plays in both competitions (the tournament is mixed): one more in each.
+    const before = preview.data as { players: unknown[] };
+    assert.equal(before.players.length, 1);
+    const names = (key: string) =>
+      (imported.data.view as { categories: { name: string; registered: number }[] }).categories
+        .filter((competition) => competition.name === key)
+        .map((competition) => competition.registered);
+    assert.deepEqual(names('Sub 11 · Mixto'), [2]);
+    assert.deepEqual(names('Sub 13 · Mixto'), [2]);
+  });
+
+  it('al volver a subir el archivo, a los ya inscritos se les suman las categorías nuevas', async () => {
+    const id = '/copa-sub-13-nandu-2';
+    // Iris (Sub 11) was imported with no other category; now she also has an X in SUB 13.
+    const rows = [
+      ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13'],
+      ['Iris', 'JERICÓ', 'F', 'X', 'SUB11', 'X', 'X'],
+      // Already with both: nothing new.
+      ['Jose Ruiz', 'ANDES', 'M', 'X', 'SUB11', 'X', 'X'],
+    ];
+    const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
+    assert.deepEqual(preview.data.players, []);
+    assert.equal(preview.data.skippedExisting, 1);
+    assert.deepEqual(
+      (preview.data.updates as { name: string; add: string[] }[]).map(({ name, add }) => [
+        name,
+        add,
+      ]),
+      [['Iris', ['Sub 13']]],
+    );
+    const imported = await request('POST', `${id}/participantes/importar`, { rows });
+    assert.equal(imported.status, 201);
+    const players = (imported.data.view as { players: { name: string; categories: string[] }[] })
+      .players;
+    assert.deepEqual(players.find((player) => player.name === 'Iris')?.categories, [
+      'Sub 11',
+      'Sub 13',
+    ]);
+    // Nothing new at all: nothing to import.
+    const again = await request('POST', `${id}/participantes/importar`, { rows });
+    assert.equal(again.status, 400);
   });
 
   it('con un grupo único no hay llaves: la tabla del grupo es el resultado final', async () => {

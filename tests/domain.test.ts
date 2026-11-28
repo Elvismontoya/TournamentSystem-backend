@@ -684,8 +684,9 @@ describe('llaves', () => {
 });
 
 describe('inscripción', () => {
-  it('el Nr. libre es el menor que no está usado', () => {
-    assert.equal(nextFreeBib([player(1), player(2), player(4)]), 3);
+  it('el Nr. nuevo sigue después del más alto (no rellena huecos)', () => {
+    assert.equal(nextFreeBib([]), 1);
+    assert.equal(nextFreeBib([player(1), player(2), player(4)]), 5);
     assert.equal(nextFreeBib([player(1), player(2)], [3]), 4);
   });
 
@@ -826,9 +827,10 @@ describe('inscripción', () => {
       // RK_POINTS is the ranking; DB/DX/TEAM are ignored.
       assert.equal(players[0]?.ranking, 1500);
       assert.deepEqual(players[2]?.modalities, INDIVIDUAL_ONLY);
+      // JUVENIL in CATEG is Sub 15 (PREJUVENIL, Sub 13).
       assert.deepEqual(
         players.map((entry) => entry.category),
-        ['Sub 19', 'Sub 15', 'JUVENIL'],
+        ['Sub 19', 'Sub 15', 'Sub 15'],
       );
     });
     it('un código de liga es de una sola liga, y una liga tiene un solo código', () => {

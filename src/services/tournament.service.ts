@@ -34,6 +34,7 @@ import {
 } from '../domain/knockout.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
 import {
+  categoriesOf,
   delegationCodeConflict,
   delegationCodeOf,
   individualPlayers,
@@ -41,6 +42,7 @@ import {
   MAX_CODE_LENGTH,
   nextFreeBib,
   sortByRanking,
+  withOwnCategory,
   type NewPlayer,
   type Player,
 } from '../domain/players.ts';
@@ -50,6 +52,7 @@ import {
   commitScope,
   competitionOfPlayer,
   competitionsOf,
+  competitionsOfPlayer,
   DIVISIONS,
   scopeOf,
   type Division,
@@ -577,6 +580,14 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
   const added = entries.map((entry): Player => {
     const bib = entry.bib ?? nextFreeBib(tournament.players, assigned);
     assigned.push(bib);
+    const category = categoryFor(tournament, entry.category);
+    // The own category first, then the older ones signed up for (only the tournament's).
+    const categories = [
+      ...new Set([
+        category,
+        ...(entry.categories ?? []).filter((name) => tournament.settings.categories.includes(name)),
+      ]),
+    ];
     return {
       id: crypto.randomUUID(),
       bib,
@@ -585,7 +596,8 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
       delegationCode: delegationCodeOf(entry.delegationCode),
       ranking: entry.ranking,
       gender: entry.gender ?? null,
-      category: categoryFor(tournament, entry.category),
+      category,
+      categories,
       modalities: entry.modalities ?? { ...INDIVIDUAL_ONLY },
     };
   });
@@ -614,13 +626,18 @@ function requirePlayer(tournament: Tournament, playerId: string): Player {
   return player;
 }
 
-/** The group a player is in, in their competition's draw (or null). */
-function groupOf(tournament: Tournament, player: Player): string | null {
-  const competition = competitionOfPlayer(tournament.settings, player);
-  if (!competition) return null;
-  const { groups } = scopeOf(tournament, competition.key);
-  const place = groups ? locatePlayer(groups, player) : null;
-  return groups && place ? (groups[place.groupIndex]?.name ?? null) : null;
+/**
+ * A group the player is in, in any of their competitions' draws ("Grupo 3 de Sub 15 ·
+ * Femenino"), or null.
+ */
+function groupOf(tournament: Tournament, player: Player): { group: string; key: string } | null {
+  for (const competition of competitionsOfPlayer(tournament.settings, player)) {
+    const { groups } = scopeOf(tournament, competition.key);
+    const place = groups ? locatePlayer(groups, player) : null;
+    const name = groups && place ? groups[place.groupIndex]?.name : undefined;
+    if (name !== undefined) return { group: name, key: competition.key };
+  }
+  return null;
 }
 
 /**
@@ -644,14 +661,18 @@ export function updatePlayer(
   const gender = entry.gender === undefined ? player.gender : entry.gender;
   const problem = divisionProblem(tournament.settings, { category, gender });
   if (problem) throw new HttpError(400, `${player.name}: ${problem}.`);
-  // Category and gender decide the competition: it can only change while in no group.
-  const from = competitionOfPlayer(tournament.settings, player);
-  const to = competitionOfPlayer(tournament.settings, { ...player, category, gender });
-  const group = groupOf(tournament, player);
-  if (from?.key !== to?.key && group !== null) {
+  // The own category is swapped in the categories played (the older ones signed up for stay).
+  const categories = withOwnCategory(player, category);
+  // Categories and gender decide the competitions: they can only change while in no group.
+  const keys = (candidate: Player) =>
+    competitionsOfPlayer(tournament.settings, candidate)
+      .map((competition) => competition.key)
+      .join('|');
+  const placed = groupOf(tournament, player);
+  if (keys(player) !== keys({ ...player, category, categories, gender }) && placed !== null) {
     throw new HttpError(
       409,
-      `${player.name} está en el Grupo ${group} de ${from?.key ?? ''}: sácalo del grupo antes de cambiarle la categoría o el género.`,
+      `${player.name} está en el Grupo ${placed.group} de ${placed.key}: sácalo del grupo antes de cambiarle la categoría o el género.`,
     );
   } // Gender only changes when sent; modalities stay as imported.
   Object.assign(player, {
@@ -665,6 +686,7 @@ export function updatePlayer(
     ranking: entry.ranking,
     bib: entry.bib,
     category,
+    categories,
     gender,
   });
   tournament.players = sortByRanking(tournament.players);
@@ -682,7 +704,7 @@ export function removePlayer(tournamentId: string, playerId: string): Tournament
   if (group !== null) {
     throw new HttpError(
       409,
-      `${player.name} está en el Grupo ${group}: sácalo del grupo (Grupos → Editar) o vuelve a sortear antes de eliminarlo.`,
+      `${player.name} está en el Grupo ${group.group} de ${group.key}: sácalo del grupo (Grupos → Editar) o vuelve a sortear antes de eliminarlo.`,
     );
   }
   tournament.players = tournament.players.filter((candidate) => candidate !== player);
@@ -727,7 +749,21 @@ export interface ImportPreview {
   skipped: number;
   /** Players of file categories marked "no importar". */
   skippedByCategory: number;
+  /** Rows of players already registered (same name and category): not added again. */
+  skippedExisting: number;
+  /** Players already registered who get new categories (newly marked with an X). */
+  updates: CategoryUpdate[];
+  /** What the import does on its own, not blocking it (e.g. a Nr. already taken, changed). */
+  notices: string[];
   fileCategories: FileCategory[];
+}
+
+/** A registered player signed up for more categories by an import. */
+export interface CategoryUpdate {
+  playerId: string;
+  name: string;
+  /** Categories added (the tournament's, not had yet). */
+  add: string[];
 }
 
 /**
@@ -776,7 +812,20 @@ export function previewImport(
   const targetOf = (name: string) =>
     fileCategories.find((category) => category.name === name)?.target ?? null;
   const players: NewPlayer[] = [];
+  const notices: string[] = [];
   let skippedByCategory = 0;
+  let skippedExisting = 0;
+  // Categories marked in the file that the tournament doesn't have.
+  const ignoredCategories = new Set<string>();
+  // Players already registered, by name and category: a list sent again doesn't duplicate them
+  // (but the categories newly marked for them are added).
+  const registered = new Map(
+    tournament.players.map((player) => [
+      `${personKey(player.name)}|${player.category ?? ''}`,
+      player,
+    ]),
+  );
+  const updates: CategoryUpdate[] = [];
   // Delegations and codes seen so far: the registered players, then the file's rows.
   const delegations = tournament.players.map(({ delegation, delegationCode }) => ({
     delegation,
@@ -788,7 +837,27 @@ export function previewImport(
       skippedByCategory++;
       continue;
     }
-    players.push({ ...player, category: target });
+    // The categories marked with an X: the tournament's are kept, the others ignored.
+    const marked = (player.categories ?? []).filter((name) => {
+      if (categories.includes(name)) return true;
+      ignoredCategories.add(name);
+      return false;
+    });
+    const existing = registered.get(`${personKey(player.name)}|${target}`);
+    if (existing) {
+      // Already registered: not added again, but newly marked categories are added to them.
+      const has = categoriesOf(existing);
+      const added = marked.filter((name) => !has.includes(name));
+      if (added.length > 0) {
+        updates.push({ playerId: existing.id, name: existing.name, add: added });
+      } else skippedExisting++;
+      continue;
+    }
+    players.push({
+      ...player,
+      category: target,
+      ...(player.categories === undefined ? {} : { categories: [...new Set([target, ...marked])] }),
+    });
     const code = player.delegationCode ?? null;
     const conflict = delegationCodeConflict(delegations, player.delegation, code);
     if (conflict) errors.push(`${player.name}: ${conflict}.`);
@@ -798,12 +867,52 @@ export function previewImport(
       gender: player.gender ?? null,
     });
     if (problem) errors.push(`${player.name}: ${problem}.`);
-    const owner = tournament.players.find((candidate) => candidate.bib === player.bib);
-    if (owner) {
-      errors.push(`${player.name}: el número ${String(player.bib)} ya es de ${owner.name}.`);
-    }
   }
-  return { players, errors, skipped: read.skipped, skippedByCategory, fileCategories };
+  if (ignoredCategories.size > 0) {
+    notices.unshift(
+      `${[...ignoredCategories].join(', ')}: no ${ignoredCategories.size === 1 ? 'es categoría' : 'son categorías'} de este torneo; esas X no se tienen en cuenta.`,
+    );
+  }
+  return {
+    players: withBibs(tournament.players, players, notices),
+    errors,
+    skipped: read.skipped,
+    skippedByCategory,
+    skippedExisting,
+    updates,
+    notices,
+    fileCategories,
+  };
+}
+
+/** A person's name to compare: lowercase, without accents nor extra spaces. */
+function personKey(name: string): string {
+  return name.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The Nr. of each imported player, so they never clash with the registered ones: the file's
+ * Nr. when it's free; otherwise (or with none) the next ones after the highest in use, in the
+ * file's order. Each Nr. changed is told in `notices`.
+ */
+function withBibs(registered: Player[], players: NewPlayer[], notices: string[]): NewPlayer[] {
+  const owners = new Map(registered.map((player) => [player.bib, player.name]));
+  // The file's free numbers are kept: the new ones go after them too.
+  const kept = players
+    .map((player) => player.bib)
+    .filter((bib): bib is number => bib !== undefined && !owners.has(bib));
+  let next = Math.max(0, ...owners.keys(), ...kept);
+  return players.map((player) => {
+    if (player.bib !== undefined && !owners.has(player.bib)) return player;
+    next++;
+    const owner = player.bib === undefined ? undefined : owners.get(player.bib);
+    if (owner !== undefined && player.bib !== undefined) {
+      notices.push(
+        `${player.name}: el Nr. ${String(player.bib)} ya es de ${owner}; se le asigna el Nr. ${String(next)}.`,
+      );
+    }
+    return { ...player, bib: next };
+  });
 }
 
 export function importPlayers(
@@ -812,12 +921,20 @@ export function importPlayers(
   categoryMap: CategoryMap = {},
 ): { view: TournamentView; added: Player[] } {
   const tournament = load(tournamentId);
-  const { players, errors } = previewImport(tournamentId, rows, categoryMap);
+  const { players, errors, updates } = previewImport(tournamentId, rows, categoryMap);
   if (errors.length > 0) {
     throw new HttpError(400, 'Hay problemas por resolver antes de importar.', errors);
   }
-  if (players.length === 0) throw new HttpError(400, 'No hay jugadores para importar.');
-  const added = register(tournament, players);
+  if (players.length === 0 && updates.length === 0) {
+    throw new HttpError(400, 'No hay jugadores nuevos ni categorías nuevas para importar.');
+  }
+  // Players already registered: the categories newly marked are added (they wait "sin grupo"
+  // in a competition already drawn, as anyone registered after the draw).
+  for (const update of updates) {
+    const player = requirePlayer(tournament, update.playerId);
+    player.categories = [...new Set([...categoriesOf(player), ...update.add])];
+  }
+  const added = players.length > 0 ? register(tournament, players) : [];
   return { view: save(tournament), added };
 }
 /* ---------- Group stage ---------- */

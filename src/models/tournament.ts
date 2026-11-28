@@ -4,7 +4,7 @@
 
 import type { Group, GroupRules, Results } from '../domain/groupStage.ts';
 import type { KnockoutDraw } from '../domain/knockout.ts';
-import type { Player } from '../domain/players.ts';
+import { categoriesOf, type Player } from '../domain/players.ts';
 
 /** Everything the organizer edits in Configuración (except the name). */
 export interface TournamentSettings {
@@ -115,9 +115,12 @@ export function competitionsOf(settings: TournamentSettings): Competition[] {
   );
 }
 
-/** A player plays in a competition: same category, and same gender unless it is mixed. */
+/**
+ * A player plays in a competition: one of their categories (own or signed up for), and the
+ * same gender unless it is mixed.
+ */
 export function playsIn(player: Player, competition: Competition): boolean {
-  if (player.category !== competition.category) return false;
+  if (!categoriesOf(player).includes(competition.category)) return false;
   if (competition.division === 'Mixto') return true;
   return player.gender === (competition.division === 'Femenino' ? 'F' : 'M');
 }
@@ -128,6 +131,11 @@ export function competitionOfPlayer(
   player: Player,
 ): Competition | undefined {
   return competitionsOf(settings).find((competition) => playsIn(player, competition));
+}
+
+/** Every competition a player plays in (one per category signed up for). */
+export function competitionsOfPlayer(settings: TournamentSettings, player: Player): Competition[] {
+  return competitionsOf(settings).filter((competition) => playsIn(player, competition));
 }
 
 /** A competition's players and draw (an empty one if nothing was drawn yet). */

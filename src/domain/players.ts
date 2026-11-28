@@ -32,9 +32,32 @@ export interface Player {
   delegationCode: string | null;
   ranking: number | null;
   gender: Gender | null;
-  /** Age category ("Sub 13", "Mayores"…), or null if not given. */
+  /** Own age category ("Sub 13", "Mayores"…), or null if not given. */
   category: string | null;
+  /**
+   * Every category the player plays in (their own and the older ones they sign up for, the
+   * X under SUB 15, Sub 19… in the federation's lists). Left out: only their own.
+   */
+  categories?: string[];
   modalities: PlayerModalities;
+}
+
+/** The categories a player plays in: the ones signed up for, or just their own. */
+export function categoriesOf(player: Pick<Player, 'category' | 'categories'>): string[] {
+  if (player.categories && player.categories.length > 0) return player.categories;
+  return player.category === null ? [] : [player.category];
+}
+
+/**
+ * The categories after changing the own one: the old own category is swapped for the new one
+ * (the other categories signed up for stay).
+ */
+export function withOwnCategory(
+  player: Pick<Player, 'category' | 'categories'>,
+  category: string | null,
+): string[] {
+  const others = categoriesOf(player).filter((name) => name !== player.category);
+  return [...new Set([...(category === null ? [] : [category]), ...others])];
 }
 
 /** Only individual play (the default for players added by hand). */
@@ -89,12 +112,12 @@ export function sameDelegation(a: Player, b: Player): boolean {
   return key !== '' && key === delegationKey(b);
 }
 
-/** Smallest Nr. not used yet (1, 2, 3…), skipping the ones in `taken`. */
+/**
+ * Nr. for a new player: the one after the highest in use (players and `taken`), so new
+ * players follow on in order and gaps left by removed players aren't reused.
+ */
 export function nextFreeBib(players: Player[], taken: number[] = []): number {
-  const used = new Set([...players.map((player) => player.bib), ...taken]);
-  let bib = 1;
-  while (used.has(bib)) bib++;
-  return bib;
+  return Math.max(0, ...players.map((player) => player.bib), ...taken) + 1;
 }
 
 /** Longest delegation code. */
@@ -149,6 +172,8 @@ export interface NewPlayer {
   bib?: number;
   gender?: Gender | null;
   category?: string | null;
+  /** Every category played (own included). Left out: only the own one. */
+  categories?: string[];
   /** Left out: individual only. */
   modalities?: PlayerModalities;
 }

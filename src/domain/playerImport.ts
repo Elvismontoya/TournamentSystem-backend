@@ -1,6 +1,8 @@
 // Reads a player list from spreadsheet rows (Excel or CSV, already split into cells by the
 // frontend), as federations send them: columns are found by their header (NUMBER, NOMBRE,
-// LIGA, CODIGO, GENERO, TEAM, IND, DB, DX, CATEG, RANKING…), in any order. A list without
+// LIGA, CODIGO, GENERO, TEAM, IND, DB, DX, CATEG, RANKING…), in any order. CATEG is the
+// player's own category (JUVENIL = Sub 15, PREJUVENIL = Sub 13); an X under SUB 11, SUB 13,
+// SUB 15, Sub 19, Sub 21 or Libre signs them up for that category too. A list without
 // a header row is read as "name, delegation, ranking". For now only the individual event is
 // imported: rows without an X in IND are skipped, and DB/DX/TEAM are ignored. Pure functions.
 
@@ -48,7 +50,16 @@ const CATEGORY_NAMES: Record<string, string> = {
   mayores: 'Mayores',
   libre: 'Mayores',
   mayoreslibre: 'Mayores',
+  // The federation's names in CATEG.
+  prejuvenil: 'Sub 13',
+  juvenil: 'Sub 15',
 };
+
+/**
+ * Headers of the columns marking (with an X) the categories a player signs up for:
+ * SUB 11, SUB 13, SUB 15, Sub 19, Sub 21 and Libre (Mayores).
+ */
+const SIGN_UP_HEADERS = new Set(['sub11', 'sub13', 'sub15', 'sub19', 'sub21', 'libre', 'mayores']);
 
 /** "SUB11", "sub-11", "Sub 11" → "Sub 11"; anything not in the catalog is kept as written. */
 export function categoryName(text: string): string | null {
@@ -86,6 +97,8 @@ export interface PlayerRowsResult {
 export function readPlayerRows(rows: string[][]): PlayerRowsResult {
   const headerIndex = rows.findIndex((row) => row.some((cell) => columnOf(cell) === 'name'));
   const columns: Partial<Record<Column, number>> = {};
+  // Columns of the categories signed up for (X under SUB 15, Sub 19…).
+  const signUpColumns: { index: number; category: string }[] = [];
   if (headerIndex === -1) {
     columns.name = 0;
     columns.delegation = 1;
@@ -94,6 +107,9 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
     rows[headerIndex]?.forEach((cell, index) => {
       const column = columnOf(cell);
       if (column && columns[column] === undefined) columns[column] = index;
+      if (SIGN_UP_HEADERS.has(key(cell))) {
+        signUpColumns.push({ index, category: categoryName(cell) ?? cell });
+      }
     });
   }
   // Without an IND column (a plain list), everyone plays individual.
@@ -148,6 +164,11 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
       return;
     }
 
+    // Categories marked with an X; the own one (CATEG) is the first, or the first marked.
+    const signedUp = signUpColumns
+      .filter(({ index: at }) => marked(row[at] ?? ''))
+      .map(({ category }) => category);
+    const category = categoryName(cell('category')) ?? signedUp.at(0) ?? null;
     players.push({
       name,
       // The code is the league's short name: also used as the name when the league is empty.
@@ -156,7 +177,10 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
       ranking: rankingText === '' ? null : Number(rankingText),
       ...(bib === undefined ? {} : { bib }),
       gender,
-      category: categoryName(cell('category')),
+      category,
+      ...(signedUp.length === 0
+        ? {}
+        : { categories: [...new Set([...(category === null ? [] : [category]), ...signedUp])] }),
       modalities: { ...INDIVIDUAL_ONLY },
     });
   });
