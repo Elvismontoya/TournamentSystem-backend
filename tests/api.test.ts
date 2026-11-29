@@ -4,21 +4,42 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
-import { createApp } from '../src/app.ts';
 
 type Json = Record<string, unknown> & {
   error?: string;
   details?: string[];
 };
 
+/** Two organizers: the first owns the example tournament, the second owns nothing. */
+const OWNER = { name: 'Ana', email: 'ana@club.test', password: 'clave-de-ana' };
+const OTHER = { name: 'Beto', email: 'beto@club.test', password: 'clave-de-beto' };
+
 let base = '';
+let api = '';
+/** "Bearer …" of the owner's session, sent with every request of these tests. */
+let auth = '';
 let close: () => void = () => undefined;
 
+async function logIn(account: { email: string; password: string }): Promise<string> {
+  const response = await fetch(`${api}/sesion`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(account),
+  });
+  const { token } = (await response.json()) as { token: string };
+  return `Bearer ${token}`;
+}
+
 before(async () => {
+  // The accounts are read when the app first needs them: set them before loading it.
+  process.env.ACCOUNTS = JSON.stringify([OWNER, OTHER]);
+  const { createApp } = await import('../src/app.ts');
   const server = createApp().listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
-  base = `http://localhost:${String((server.address() as AddressInfo).port)}/api/torneos/open-nacional-2026`;
+  api = `http://localhost:${String((server.address() as AddressInfo).port)}/api`;
+  base = `${api}/torneos/open-nacional-2026`;
   close = () => server.close();
+  auth = await logIn(OWNER);
 });
 after(() => {
   close();
@@ -49,7 +70,7 @@ async function call(method: string, path: string, body?: unknown) {
   const scoped = /^\/(grupos|llaves)\b/.test(path) ? `${CATEGORY}${path}` : path;
   const response = await fetch(`${base}${scoped}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: auth },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return { status: response.status, data: withCategory((await response.json()) as Json) };
@@ -552,7 +573,7 @@ describe('Crear torneo', () => {
   async function request(method: string, path: string, data?: unknown) {
     const response = await fetch(`${root()}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: auth },
       ...(data === undefined ? {} : { body: JSON.stringify(data) }),
     });
     return { status: response.status, data: (await response.json()) as Record<string, unknown> };
@@ -1006,9 +1027,72 @@ describe('Crear torneo', () => {
     assert.equal(categoryOf(data, 'Sub 11 · Mixto')?.groupStage, null);
   });
 });
+describe('Sesión y dueño del torneo', () => {
+  const send = (method: string, url: string, authorization?: string, data?: unknown) =>
+    fetch(url, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authorization ? { Authorization: authorization } : {}),
+      },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+    });
+
+  it('inicia sesión solo con el correo y la contraseña correctos', async () => {
+    const wrong = await send('POST', `${api}/sesion`, undefined, {
+      email: OWNER.email,
+      password: 'otra-clave',
+    });
+    assert.equal(wrong.status, 401);
+    const unknown = await send('POST', `${api}/sesion`, undefined, {
+      email: 'nadie@club.test',
+      password: OWNER.password,
+    });
+    assert.equal(unknown.status, 401);
+
+    // The email ignores case and spaces.
+    const ok = await send('POST', `${api}/sesion`, undefined, {
+      email: ' ANA@club.test ',
+      password: OWNER.password,
+    });
+    assert.equal(ok.status, 200);
+    const { token, user } = (await ok.json()) as { token: string; user: Json };
+    assert.equal(user.name, 'Ana');
+    assert.equal(user.passwordHash, undefined);
+
+    const me = await send('GET', `${api}/sesion`, `Bearer ${token}`);
+    assert.equal(((await me.json()) as Json).email, OWNER.email);
+
+    // After logging out, the token no longer works.
+    assert.equal((await send('DELETE', `${api}/sesion`, `Bearer ${token}`)).status, 204);
+    assert.equal((await send('GET', `${api}/sesion`, `Bearer ${token}`)).status, 401);
+  });
+
+  it('sin sesión se puede ver un torneo, pero no crear ni cambiar nada', async () => {
+    assert.equal((await send('GET', base)).status, 200);
+    assert.equal((await send('GET', `${api}/torneos`)).status, 401);
+    assert.equal((await send('POST', `${api}/torneos`, undefined, { name: 'X' })).status, 401);
+    const added = await send('POST', `${base}/participantes`, undefined, { name: 'X' });
+    assert.equal(added.status, 401);
+    assert.equal((await send('DELETE', base, 'Bearer token-falso')).status, 401);
+  });
+
+  it('otro organizador no ve en «Mis torneos» ni puede cambiar un torneo ajeno', async () => {
+    const other = await logIn(OTHER);
+    const list = (await (await send('GET', `${api}/torneos`, other)).json()) as Json[];
+    assert.ok(list.every((tournament) => tournament.id !== 'open-nacional-2026'));
+    const view = (await (await send('GET', base, other)).json()) as Json;
+    assert.equal(view.ownerId, 'u1');
+
+    const edit = await send('POST', `${base}/participantes`, other, { name: 'Intruso' });
+    assert.equal(edit.status, 403);
+    assert.equal((await send('DELETE', base, other)).status, 403);
+  });
+});
+
 describe('Eliminar torneo', () => {
   it('elimina el torneo', async () => {
-    const removed = await fetch(base, { method: 'DELETE' });
+    const removed = await fetch(base, { method: 'DELETE', headers: { Authorization: auth } });
     assert.equal(removed.status, 204);
     const gone = await fetch(base);
     assert.equal(gone.status, 404);

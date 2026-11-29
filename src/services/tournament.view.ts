@@ -195,6 +195,8 @@ export interface CategoryView {
 export interface TournamentView {
   id: string;
   name: string;
+  /** Account that created it: the frontend shows the editing tools only to its owner. */
+  ownerId: string;
   settings: SettingsView;
   /** Registered players of every category, highest ranking first. */
   players: Player[];
@@ -472,6 +474,7 @@ export function tournamentView(tournament: Tournament): TournamentView {
   return {
     id: tournament.id,
     name: tournament.name,
+    ownerId: tournament.ownerId,
     settings: settingsOf(tournament),
     players: tournament.players,
     nextBib: nextFreeBib(tournament.players),

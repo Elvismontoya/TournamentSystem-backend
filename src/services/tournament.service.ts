@@ -489,11 +489,15 @@ function newTournamentId(name: string): string {
   return id;
 }
 
-/** Creates a tournament with every setting from the creation wizard (no players yet). */
-export function createTournament(input: SettingsUpdate): TournamentView {
+/**
+ * Creates a tournament with every setting from the creation wizard (no players yet), owned by
+ * the organizer who creates it.
+ */
+export function createTournament(input: SettingsUpdate, ownerId: string): TournamentView {
   const draft: Tournament = {
     id: '',
     name: '',
+    ownerId,
     settings: structuredClone(NEW_TOURNAMENT_SETTINGS),
     players: [],
     stages: {},
@@ -514,8 +518,9 @@ export interface TournamentSummary {
   registered: number;
 }
 
-export function listTournaments(): TournamentSummary[] {
-  return findAllTournaments().map(({ id, name, settings, players }) => ({
+/** An organizer's tournaments ("Mis torneos"). */
+export function listTournaments(ownerId: string): TournamentSummary[] {
+  return findAllTournaments(ownerId).map(({ id, name, settings, players }) => ({
     id,
     name,
     sport: settings.sport,

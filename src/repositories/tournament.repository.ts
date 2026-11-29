@@ -9,12 +9,15 @@ import {
 } from '../data/exampleTournament.ts';
 import { sortByRanking } from '../domain/players.ts';
 import type { Tournament } from '../models/tournament.ts';
+import { firstUser } from './user.repository.ts';
 
 const tournaments = new Map<string, Tournament>();
 
 function seed(): void {
   tournaments.set(EXAMPLE_TOURNAMENT.id, {
     ...EXAMPLE_TOURNAMENT,
+    // The example belongs to the first account.
+    ownerId: firstUser().id,
     settings: structuredClone(EXAMPLE_SETTINGS),
     players: sortByRanking(EXAMPLE_PLAYERS.map((player) => ({ ...player }))),
     stages: {},
@@ -26,9 +29,9 @@ export function findTournament(id: string): Tournament | undefined {
   return tournaments.get(id);
 }
 
-/** Every tournament, in creation order. */
-export function listTournaments(): Tournament[] {
-  return [...tournaments.values()];
+/** The tournaments of an organizer, in creation order. */
+export function listTournaments(ownerId: string): Tournament[] {
+  return [...tournaments.values()].filter((tournament) => tournament.ownerId === ownerId);
 }
 
 export function saveTournament(tournament: Tournament): void {

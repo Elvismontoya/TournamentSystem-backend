@@ -4,6 +4,7 @@ import type { BracketSlot } from '../domain/knockout.ts';
 import { textToRows } from '../domain/playerImport.ts';
 import type { Gender } from '../domain/players.ts';
 import { HttpError } from '../httpError.ts';
+import { currentUser } from '../middleware/auth.ts';
 import * as service from '../services/tournament.service.ts';
 import {
   body,
@@ -66,11 +67,13 @@ function settingsBody(data: Record<string, unknown>): service.SettingsUpdate {
 }
 
 export const listTournaments: RequestHandler = (_request, response) => {
-  response.json(service.listTournaments());
+  response.json(service.listTournaments(currentUser(response).id));
 };
 
 export const createTournament: RequestHandler = (request, response) => {
-  response.status(201).json(service.createTournament(settingsBody(body(request))));
+  response
+    .status(201)
+    .json(service.createTournament(settingsBody(body(request)), currentUser(response).id));
 };
 
 export const updateSettings: RequestHandler = (request, response) => {

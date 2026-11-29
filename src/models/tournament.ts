@@ -67,6 +67,8 @@ export interface CategoryStage {
 export interface Tournament {
   id: string;
   name: string;
+  /** The organizer who created it: only they can change it (anyone can see it). */
+  ownerId: string;
   settings: TournamentSettings;
   /** Registered players of every category (kept sorted by ranking). */
   players: Player[];
