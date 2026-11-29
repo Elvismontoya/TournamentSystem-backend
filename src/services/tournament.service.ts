@@ -360,8 +360,10 @@ function checkedSettings(
   // have a competition (their category, and their gender's division unless it is mixed).
   const next = { ...current, categories, divisions };
   const keys = new Set(competitionsOf(next).map((competition) => competition.key));
+  const moves = movedStages(current.divisions, divisions, categories);
   for (const scope of allScopes(tournament)) {
-    if (!keys.has(scope.category) && scope.groups) {
+    const kept = keys.has(scope.category) || keys.has(moves.get(scope.category) ?? '');
+    if (!kept && scope.groups) {
       throw new HttpError(
         409,
         `«${scope.category}» ya tiene grupos sorteados: no se puede quitar esa categoría o rama.`,
@@ -403,6 +405,28 @@ function checkedSettings(
   };
 }
 
+/**
+ * Draws that move when a tournament with a single division changes to another single one
+ * (Masculino → Mixto, Mixto → Femenino…): old competition key → new key, for each category.
+ * Its players are the same (a player who wouldn't fit the new division is refused before),
+ * so its groups, results and bracket stay. With two divisions there is nothing to move:
+ * Masculino and Femenino are separate draws that can't become one.
+ */
+function movedStages(
+  previous: Division[],
+  next: Division[],
+  categories: string[],
+): Map<string, string> {
+  const moves = new Map<string, string>();
+  const from = previous.at(0);
+  const to = next.at(0);
+  if (previous.length !== 1 || next.length !== 1 || !from || !to || from === to) return moves;
+  for (const category of categories) {
+    moves.set(`${category} · ${from}`, `${category} · ${to}`);
+  }
+  return moves;
+}
+
 /** Saves Configuración (see checkedSettings for what can't change once there are results). */
 export function updateSettings(tournamentId: string, update: SettingsUpdate): TournamentView {
   const tournament = load(tournamentId);
@@ -411,10 +435,14 @@ export function updateSettings(tournamentId: string, update: SettingsUpdate): To
   tournament.name = name;
   tournament.settings = settings;
 
+  // A single division changed for another (Masculino → Mixto…): each draw moves with it.
+  const moves = movedStages(previous.divisions, settings.divisions, settings.categories);
   // Competitions taken out (with nothing drawn) lose their (empty) draw.
   const keys = new Set(competitionsOf(settings).map((competition) => competition.key));
   tournament.stages = Object.fromEntries(
-    Object.entries(tournament.stages).filter(([key]) => keys.has(key)),
+    Object.entries(tournament.stages)
+      .map(([key, stage]) => [moves.get(key) ?? key, stage] as const)
+      .filter(([key]) => keys.has(key)),
   );
   for (const scope of allScopes(tournament)) {
     // No results yet: empty scoresheets must match the (possibly new) rules.

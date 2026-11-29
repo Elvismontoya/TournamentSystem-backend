@@ -928,6 +928,63 @@ describe('Crear torneo', () => {
     );
     assert.deepEqual(names?.toSorted(), ['Ana', 'Bea', 'Caro']);
     assert.equal(categoryOf(data, 'Sub 13 · Masculino')?.registered, 3);
+
+    // Two divisions with a draw can't become one mixed draw.
+    const merged = await request('PUT', `${id}/configuracion`, {
+      ...wizard,
+      name: 'Copa por ramas',
+      categories: ['Sub 13'],
+      divisions: ['Mixto'],
+    });
+    assert.equal(merged.status, 409);
+  });
+
+  it('con una sola rama y grupos sorteados se puede cambiar a mixto (el sorteo se mantiene)', async () => {
+    const settings = {
+      ...wizard,
+      name: 'Copa masculina',
+      categories: ['Sub 13'],
+      divisions: ['Masculino'],
+    };
+    const created = await request('POST', '', settings);
+    const id = `/${String(created.data.id)}`;
+    for (const name of ['Dani', 'Elio', 'Fede']) {
+      await request('POST', `${id}/participantes`, {
+        name,
+        delegation: 'Club',
+        gender: 'M',
+        ranking: null,
+      });
+    }
+    const men = `/categorias/${encodeURIComponent('Sub 13 · Masculino')}`;
+    const drawn = await request('POST', `${id}${men}/grupos/sorteo`, { groupSize: 3 });
+    const groupsOf = (view: Record<string, unknown>, key: string) =>
+      categoryOf(view, key)?.groupStage?.groups.map((group) =>
+        group.players.map((player) => player.name),
+      );
+    const before = groupsOf(drawn.data, 'Sub 13 · Masculino');
+    assert.ok(before);
+
+    const mixed = await request('PUT', `${id}/configuracion`, { ...settings, divisions: ['Mixto'] });
+    assert.equal(mixed.status, 200);
+    assert.deepEqual(
+      (mixed.data.categories as CategoryData[]).map((competition) => competition.name),
+      ['Sub 13 · Mixto'],
+    );
+    assert.deepEqual(groupsOf(mixed.data, 'Sub 13 · Mixto'), before);
+
+    // And back: every player is a man, so the draw moves to Masculino again.
+    const back = await request('PUT', `${id}/configuracion`, settings);
+    assert.equal(back.status, 200);
+    assert.deepEqual(groupsOf(back.data, 'Sub 13 · Masculino'), before);
+
+    // Femenino would leave these men without a competition: refused.
+    await request('PUT', `${id}/configuracion`, { ...settings, divisions: ['Mixto'] });
+    const women = await request('PUT', `${id}/configuracion`, {
+      ...settings,
+      divisions: ['Femenino'],
+    });
+    assert.equal(women.status, 409);
   });
 
   it('elimina a todos los jugadores (y sus grupos) solo si no hay resultados', async () => {
