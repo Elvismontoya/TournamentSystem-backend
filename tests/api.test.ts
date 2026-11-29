@@ -105,7 +105,9 @@ describe('API del torneo', () => {
   });
 
   it('404 si el torneo no existe', async () => {
-    const response = await fetch(base.replace('open-nacional-2026', 'no-existe'));
+    const response = await fetch(base.replace('open-nacional-2026', 'no-existe'), {
+      headers: { Authorization: auth },
+    });
     assert.equal(response.status, 404);
   });
 
@@ -1068,8 +1070,8 @@ describe('Sesión y dueño del torneo', () => {
     assert.equal((await send('GET', `${api}/sesion`, `Bearer ${token}`)).status, 401);
   });
 
-  it('sin sesión se puede ver un torneo, pero no crear ni cambiar nada', async () => {
-    assert.equal((await send('GET', base)).status, 200);
+  it('sin sesión no se puede ver, crear ni cambiar ningún torneo', async () => {
+    assert.equal((await send('GET', base)).status, 401);
     assert.equal((await send('GET', `${api}/torneos`)).status, 401);
     assert.equal((await send('POST', `${api}/torneos`, undefined, { name: 'X' })).status, 401);
     const added = await send('POST', `${base}/participantes`, undefined, { name: 'X' });
@@ -1077,12 +1079,13 @@ describe('Sesión y dueño del torneo', () => {
     assert.equal((await send('DELETE', base, 'Bearer token-falso')).status, 401);
   });
 
-  it('otro organizador no ve en «Mis torneos» ni puede cambiar un torneo ajeno', async () => {
+  it('otro organizador no ve ni puede cambiar un torneo ajeno', async () => {
     const other = await logIn(OTHER);
     const list = (await (await send('GET', `${api}/torneos`, other)).json()) as Json[];
     assert.ok(list.every((tournament) => tournament.id !== 'open-nacional-2026'));
-    const view = (await (await send('GET', base, other)).json()) as Json;
-    assert.equal(view.ownerId, 'u1');
+    assert.equal((await send('GET', base, other)).status, 403);
+    const own = (await (await send('GET', base, auth)).json()) as Json;
+    assert.equal(own.ownerId, 'u1');
 
     const edit = await send('POST', `${base}/participantes`, other, { name: 'Intruso' });
     assert.equal(edit.status, 403);
@@ -1094,7 +1097,7 @@ describe('Eliminar torneo', () => {
   it('elimina el torneo', async () => {
     const removed = await fetch(base, { method: 'DELETE', headers: { Authorization: auth } });
     assert.equal(removed.status, 204);
-    const gone = await fetch(base);
+    const gone = await fetch(base, { headers: { Authorization: auth } });
     assert.equal(gone.status, 404);
   });
 });

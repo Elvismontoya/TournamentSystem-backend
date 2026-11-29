@@ -1,6 +1,6 @@
 // Who is asking. `authenticate` reads the session (if any) for every request; `requireAuth`
 // lets through only logged-in organizers, and `requireOwner` only the owner of the tournament
-// in the URL. Reading a tournament stays public; changing it needs both.
+// in the URL. Seeing or changing a tournament needs both.
 
 import type { RequestHandler, Response } from 'express';
 import { HttpError } from '../httpError.ts';
@@ -45,7 +45,7 @@ export function currentUser(response: Response): User {
 
 export const requireAuth: RequestHandler = (_request, response, next) => {
   if (!response.locals.user) {
-    throw new HttpError(401, 'Inicia sesión para hacer cambios.');
+    throw new HttpError(401, 'Inicia sesión para continuar.');
   }
   next();
 };
@@ -55,7 +55,7 @@ export const requireOwner: RequestHandler = (request, response, next) => {
   const tournament = findTournament(String(request.params.tournamentId));
   if (!tournament) throw new HttpError(404, 'Torneo no encontrado.');
   if (tournament.ownerId !== user.id) {
-    throw new HttpError(403, 'Solo quien creó este torneo puede modificarlo.');
+    throw new HttpError(403, 'Este torneo es de otro organizador: solo quien lo creó puede verlo.');
   }
   next();
 };
