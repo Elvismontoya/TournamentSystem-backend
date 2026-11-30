@@ -33,6 +33,7 @@ import {
   type BracketSlot,
 } from '../domain/knockout.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
+import { withMovedCompetitions } from '../domain/program.ts';
 import {
   categoriesOf,
   delegationCodeConflict,
@@ -53,10 +54,13 @@ import {
   competitionOfPlayer,
   competitionsOf,
   competitionsOfPlayer,
+  DEFAULT_PROGRAM_MINUTES,
   DIVISIONS,
+  scheduleKey,
   scopeOf,
   type Division,
   type CategoryScope,
+  type MatchSchedule,
   type Tournament,
   type TournamentSettings,
 } from '../models/tournament.ts';
@@ -444,6 +448,13 @@ export function updateSettings(tournamentId: string, update: SettingsUpdate): To
       .map(([key, stage]) => [moves.get(key) ?? key, stage] as const)
       .filter(([key]) => keys.has(key)),
   );
+  // Its cells in the program and its code move with it too.
+  tournament.program = withMovedCompetitions(tournament.program, moves);
+  tournament.eventCodes = Object.fromEntries(
+    Object.entries(tournament.eventCodes)
+      .map(([key, code]) => [moves.get(key) ?? key, code] as const)
+      .filter(([key]) => keys.has(key)),
+  );
   for (const scope of allScopes(tournament)) {
     // No results yet: empty scoresheets must match the (possibly new) rules.
     const rules = settings.groupRules;
@@ -501,6 +512,8 @@ export function createTournament(input: SettingsUpdate, ownerId: string): Tourna
     settings: structuredClone(NEW_TOURNAMENT_SETTINGS),
     players: [],
     stages: {},
+    program: { days: [], minutes: { ...DEFAULT_PROGRAM_MINUTES } },
+    eventCodes: {},
   };
   const { name, settings } = checkedSettings(draft, input);
   return save({ ...draft, id: newTournamentId(name), name, settings });
@@ -1019,6 +1032,8 @@ export function drawTournamentGroups(
   tournament.results = {};
   tournament.knockout = null; // a new group draw invalidates the bracket draw
   tournament.knockoutResults = {};
+  // New groups, new matches: the old schedule no longer applies.
+  tournament.schedule = {};
   return saveScope(owner, tournament);
 }
 
@@ -1332,6 +1347,10 @@ export function drawTournamentKnockout(tournamentId: string, category: string): 
     tournament.settings.qualifiersPerGroup,
   );
   tournament.knockoutResults = {};
+  // A new bracket: its matches are scheduled again (the group matches keep theirs).
+  tournament.schedule = Object.fromEntries(
+    Object.entries(tournament.schedule).filter(([key]) => !key.startsWith('k:')),
+  );
   return saveScope(owner, tournament);
 }
 
@@ -1445,6 +1464,69 @@ export function updateKnockoutScore(
     side,
     value,
   );
+  return saveScope(owner, tournament);
+}
+
+/* ---------- Schedule ---------- */
+
+/** Which match to schedule: a group match, or a knockout one (round 0 = first round). */
+export type ScheduleTarget =
+  | { phase: 'groups'; groupIndex: number; matchIndex: number }
+  | { phase: 'knockout'; round: number; matchIndex: number };
+
+/** "09:30", "18:05" (24 hours). */
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Key of the schedule of a match that exists (any match can be scheduled, played or not). */
+function scheduledMatchKey(tournament: CategoryScope, target: ScheduleTarget): string {
+  if (target.phase === 'groups') {
+    const group = requireGroups(tournament).at(target.groupIndex);
+    const count = group ? pairingsFor(group.players.length).length : 0;
+    if (!group || target.groupIndex < 0 || target.matchIndex < 0 || target.matchIndex >= count) {
+      throw new HttpError(404, 'Partido no encontrado.');
+    }
+    return scheduleKey('groups', target.groupIndex, target.matchIndex);
+  }
+  const played = knockoutRoundsOf(tournament);
+  if (!tournament.knockout || !played)
+    throw new HttpError(409, 'Primero sortea o arma las llaves.');
+  const match = knockoutMatchAt(played, target.round, target.matchIndex);
+  if (!match) throw new HttpError(404, 'Partido de llaves no encontrado.');
+  // Players still unknown is fine (the schedule can be planned ahead); a bye isn't a match.
+  if (match.entrants.some((entrant) => entrant.kind === 'bye')) {
+    throw new HttpError(409, 'En este cruce hay un bye: el jugador pasa directo, no hay partido.');
+  }
+  return scheduleKey('knockout', target.round, target.matchIndex);
+}
+
+/**
+ * Sets the day, time and table of a match (each can be empty; all empty removes the
+ * schedule). The table must be one of the tournament's tables.
+ */
+export function setMatchSchedule(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  schedule: MatchSchedule,
+): TournamentView {
+  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  const key = scheduledMatchKey(tournament, target);
+  const date = isoDate(schedule.date, 'fecha del partido');
+  const time = schedule.time === null || schedule.time.trim() === '' ? null : schedule.time.trim();
+  if (time !== null && !TIME_PATTERN.test(time)) {
+    throw new HttpError(400, 'La hora debe ser de 00:00 a 23:59 (HH:MM).');
+  }
+  const { tables } = tournament.settings;
+  if (schedule.table !== null) {
+    intIn(schedule.table, 1, tables, `La mesa debe ser un número de 1 a ${String(tables)}.`);
+  }
+  const others = Object.fromEntries(
+    Object.entries(tournament.schedule).filter(([candidate]) => candidate !== key),
+  );
+  tournament.schedule =
+    date === null && time === null && schedule.table === null
+      ? others
+      : { ...others, [key]: { date, time, table: schedule.table } };
   return saveScope(owner, tournament);
 }
 

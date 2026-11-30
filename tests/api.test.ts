@@ -988,7 +988,10 @@ describe('Crear torneo', () => {
     const before = groupsOf(drawn.data, 'Sub 13 · Masculino');
     assert.ok(before);
 
-    const mixed = await request('PUT', `${id}/configuracion`, { ...settings, divisions: ['Mixto'] });
+    const mixed = await request('PUT', `${id}/configuracion`, {
+      ...settings,
+      divisions: ['Mixto'],
+    });
     assert.equal(mixed.status, 200);
     assert.deepEqual(
       (mixed.data.categories as CategoryData[]).map((competition) => competition.name),
@@ -1008,6 +1011,196 @@ describe('Crear torneo', () => {
       divisions: ['Femenino'],
     });
     assert.equal(women.status, 409);
+  });
+
+  it('programa día, hora y mesa de cada partido', async () => {
+    const created = await request('POST', '', {
+      ...wizard,
+      name: 'Copa programada',
+      categories: ['Sub 11'],
+    });
+    const id = `/${String(created.data.id)}`;
+    for (const name of ['Ana', 'Bea', 'Caro']) {
+      await request('POST', `${id}/participantes`, { name, delegation: 'Club', ranking: null });
+    }
+    const stage = `${id}/categorias/${encodeURIComponent('Sub 11 · Mixto')}`;
+    await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
+    const first = { phase: 'groups', groupIndex: 0, matchIndex: 0 };
+    interface ScheduledGroup {
+      matches: {
+        schedule: { date: string | null; time: string | null; table: number | null } | null;
+      }[];
+    }
+    const groupOf = (view: Record<string, unknown>) =>
+      categoryOf(view, 'Sub 11 · Mixto')?.groupStage?.groups[0] as unknown as ScheduledGroup;
+
+    const saved = await request('PUT', `${stage}/programacion`, {
+      ...first,
+      date: '2026-12-05',
+      time: '09:30',
+      table: 2,
+    });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(groupOf(saved.data).matches[0]?.schedule, {
+      date: '2026-12-05',
+      time: '09:30',
+      table: 2,
+      end: null,
+      fromProgram: false,
+    });
+    assert.equal(groupOf(saved.data).matches[1]?.schedule, null);
+
+    // The table must exist (the tournament has 4), the time be HH:MM, the match exist.
+    const noTable = await request('PUT', `${stage}/programacion`, {
+      ...first,
+      date: null,
+      time: null,
+      table: 9,
+    });
+    assert.equal(noTable.status, 400);
+    const badTime = await request('PUT', `${stage}/programacion`, {
+      ...first,
+      date: null,
+      time: '25:00',
+      table: null,
+    });
+    assert.equal(badTime.status, 400);
+    const missing = await request('PUT', `${stage}/programacion`, {
+      ...first,
+      matchIndex: 9,
+      date: null,
+      time: null,
+      table: 1,
+    });
+    assert.equal(missing.status, 404);
+
+    // Everything empty removes it; a new draw clears the whole schedule.
+    const cleared = await request('PUT', `${stage}/programacion`, {
+      ...first,
+      date: null,
+      time: null,
+      table: null,
+    });
+    assert.equal(groupOf(cleared.data).matches[0]?.schedule, null);
+    await request('PUT', `${stage}/programacion`, {
+      ...first,
+      date: null,
+      time: '10:00',
+      table: 1,
+    });
+    const redrawn = await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
+    assert.equal(groupOf(redrawn.data).matches[0]?.schedule, null);
+
+    // The program: the group in a block of a day takes its matches there, unless a match has
+    // its own schedule (which wins).
+    const day = {
+      id: 'd1',
+      date: '2026-12-05',
+      rows: [
+        {
+          id: 'r1',
+          start: '08:00',
+          end: '10:00',
+          pause: null,
+          cells: { '3': { kind: 'group', competition: 'Sub 11 · Mixto', groupIndex: 0 } },
+        },
+        { id: 'r2', start: '10:00', end: '11:00', pause: 'ALMUERZO', cells: {} },
+      ],
+    };
+    const grid = `${stage}/programacion/grilla`;
+    const programmed = await request('PUT', grid, { program: { days: [day] }, code: 'im' });
+    assert.equal(programmed.status, 200);
+    assert.deepEqual(groupOf(programmed.data).matches[1]?.schedule, {
+      date: '2026-12-05',
+      time: '08:00',
+      end: '10:00',
+      table: 3,
+      fromProgram: true,
+    });
+    assert.deepEqual(programmed.data.eventCodes, { 'Sub 11 · Mixto': 'IM' });
+    assert.equal((programmed.data.program as { days: unknown[] }).days.length, 1);
+    const own = await request('PUT', `${stage}/programacion`, {
+      ...first,
+      date: null,
+      time: '09:15',
+      table: 1,
+    });
+    assert.equal(groupOf(own.data).matches[0]?.schedule?.time, '09:15');
+    assert.equal(groupOf(own.data).matches[1]?.schedule?.time, '08:00');
+
+    // One match of the group in a cell of its own: it goes there, the rest stay with the group.
+    const single = {
+      ...day,
+      rows: [
+        ...day.rows,
+        {
+          id: 'r3',
+          start: '11:00',
+          end: '11:30',
+          pause: null,
+          cells: {
+            '4': { kind: 'match', competition: 'Sub 11 · Mixto', groupIndex: 0, matchIndex: 2 },
+          },
+        },
+      ],
+    };
+    const split = await request('PUT', grid, { program: { days: [single] }, code: 'im' });
+    assert.equal(split.status, 200);
+    assert.equal(groupOf(split.data).matches[2]?.schedule?.table, 4);
+    assert.equal(groupOf(split.data).matches[2]?.schedule?.time, '11:00');
+    assert.equal(groupOf(split.data).matches[1]?.schedule?.table, 3);
+
+    // Checked: tables that exist, real competitions, pauses without matches, one date per day.
+    const wrong = [
+      { ...day, rows: [{ ...day.rows[0], cells: { '9': day.rows[0]?.cells['3'] } }] },
+      {
+        ...day,
+        rows: [
+          {
+            ...day.rows[0],
+            cells: { '1': { kind: 'group', competition: 'Sub 13 · Mixto', groupIndex: 0 } },
+          },
+        ],
+      },
+      { ...day, rows: [{ ...day.rows[1], cells: day.rows[0]?.cells }] },
+      { ...day, rows: [{ ...day.rows[0], start: '11:00' }] },
+      // Only drawn groups and matches: there is one group of 3 (3 matches), a bracket of 2.
+      ...[
+        { kind: 'group', competition: 'Sub 11 · Mixto', groupIndex: 1 },
+        { kind: 'match', competition: 'Sub 11 · Mixto', groupIndex: 0, matchIndex: 3 },
+        { kind: 'round', competition: 'Sub 11 · Mixto', players: 64 },
+      ].map((cell) => ({ ...day, rows: [{ ...day.rows[0], cells: { '1': cell } }] })),
+    ];
+    for (const bad of wrong) {
+      const refused = await request('PUT', grid, { program: { days: [bad] } });
+      assert.equal(refused.status, 400);
+    }
+    const twice = await request('PUT', grid, {
+      program: { days: [day, { ...day, id: 'd2' }] },
+    });
+    assert.equal(twice.status, 400);
+
+    // Each category is programmed once its groups are drawn.
+    const undrawn = await request('POST', '', { ...wizard, name: 'Copa sin sorteo' });
+    const [competition = ''] = (undrawn.data.categories as { name: string }[]).map((c) => c.name);
+    const early = await request(
+      'PUT',
+      `/${String(undrawn.data.id)}/categorias/${encodeURIComponent(competition)}/programacion/grilla`,
+      {
+        program: {
+          days: [
+            {
+              ...day,
+              rows: [
+                { ...day.rows[0], cells: { '1': { kind: 'group', competition, groupIndex: 0 } } },
+              ],
+            },
+          ],
+        },
+      },
+    );
+    assert.equal(early.status, 400);
+    assert.match(String(early.data.error), /grupos sorteados/);
   });
 
   it('elimina a todos los jugadores (y sus grupos) solo si no hay resultados', async () => {

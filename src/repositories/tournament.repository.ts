@@ -8,7 +8,7 @@ import {
   EXAMPLE_TOURNAMENT,
 } from '../data/exampleTournament.ts';
 import { sortByRanking } from '../domain/players.ts';
-import type { Tournament } from '../models/tournament.ts';
+import { DEFAULT_PROGRAM_MINUTES, type Tournament } from '../models/tournament.ts';
 import { firstUser } from './user.repository.ts';
 
 const tournaments = new Map<string, Tournament>();
@@ -21,6 +21,8 @@ function seed(): void {
     settings: structuredClone(EXAMPLE_SETTINGS),
     players: sortByRanking(EXAMPLE_PLAYERS.map((player) => ({ ...player }))),
     stages: {},
+    program: { days: [], minutes: { ...DEFAULT_PROGRAM_MINUTES } },
+    eventCodes: {},
   });
 }
 seed();

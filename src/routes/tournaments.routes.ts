@@ -50,6 +50,13 @@ tournamentsRouter.put(
   controller.setWalkover,
 );
 
+// The event's program (one grid of days × time rows × tables for every category), edited from
+// a competition, and that competition's code
+tournamentsRouter.put(`${stage}/programacion/grilla`, owner, controller.saveProgram);
+
+// Schedule: day, time and table of any match (groups or knockout)
+tournamentsRouter.put(`${stage}/programacion`, owner, controller.setMatchSchedule);
+
 // Knockout
 tournamentsRouter.post(`${stage}/llaves/sorteo`, owner, controller.drawKnockout);
 tournamentsRouter.put(`${stage}/llaves/posiciones/:position`, owner, controller.moveKnockoutSlot);

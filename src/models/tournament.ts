@@ -62,6 +62,21 @@ export interface CategoryStage {
    * 3rd place is match 1 of the final's round.
    */
   knockoutResults: Results;
+  /**
+   * When and where each match is played, set by hand by the organizer: group matches keyed by
+   * "g:groupIndex-matchIndex", knockout ones by "k:round-index". Missing = not scheduled.
+   */
+  schedule: Partial<Record<string, MatchSchedule>>;
+}
+
+/** Day, time and table of a match; each one can be left empty. */
+export interface MatchSchedule {
+  /** ISO date (YYYY-MM-DD). */
+  date: string | null;
+  /** 24-hour time (HH:MM). */
+  time: string | null;
+  /** Table number, from 1 to the tournament's tables. */
+  table: number | null;
 }
 
 export interface Tournament {
@@ -74,7 +89,65 @@ export interface Tournament {
   players: Player[];
   /** Draw of each competition, by its key ("Sub 19 · Femenino"; created when first used). */
   stages: Partial<Record<string, CategoryStage>>;
+  /**
+   * The event's program (Programación): one grid per day of time rows × tables, shared by
+   * every competition (a row can have several categories). Each category places its own
+   * groups and rounds in it.
+   */
+  program: Program;
+  /** Short code of each competition on the program ("IM", "WS"), by its key; missing = default. */
+  eventCodes: Partial<Record<string, string>>;
 }
+
+/**
+ * What goes in a cell of the program: a whole group (its matches are played there, in that
+ * time row), one match of a group ("1-3 of group 3", which wins over its group's cell), or a
+ * match of a knockout round ("R64", "QF", "FINAL"): the round's matches fill that round's
+ * cells in order (by day, time and table).
+ */
+export type ProgramItem =
+  | { kind: 'group'; competition: string; groupIndex: number }
+  | { kind: 'match'; competition: string; groupIndex: number; matchIndex: number }
+  | {
+      kind: 'round';
+      competition: string;
+      /** Players in the round: 128, 64… 4 (semifinals), 2 (final). */
+      players: number;
+      /** The match for 3rd place (players = 2). */
+      thirdPlace?: boolean;
+    };
+
+/** A row of a day: a time range with one cell per table, or a pause across ("ALMUERZO"). */
+export interface ProgramRow {
+  id: string;
+  /** HH:MM. */
+  start: string;
+  /** HH:MM, or null (open end). */
+  end: string | null;
+  /** Text of a pause row (across every table); null for a playing row. */
+  pause: string | null;
+  /** What each table plays in this row, by table number ("1", "2"…). */
+  cells: Partial<Record<string, ProgramItem>>;
+}
+
+export interface ProgramDay {
+  id: string;
+  /** ISO date (YYYY-MM-DD). */
+  date: string;
+  rows: ProgramRow[];
+}
+
+export interface Program {
+  days: ProgramDay[];
+  /**
+   * How long a row lasts, in minutes: a row with a whole group takes `group`; any other row
+   * (single matches) takes `match`. Each row starts where the previous one ends.
+   */
+  minutes: { match: number; group: number };
+}
+
+/** Default lengths: a match 20 minutes, a whole group on a table 2 hours. */
+export const DEFAULT_PROGRAM_MINUTES = { match: 20, group: 120 };
 
 /**
  * One competition of a tournament (a category in a division): its players and its stage.
@@ -92,7 +165,7 @@ export interface CategoryScope extends CategoryStage {
 }
 
 export function emptyStage(): CategoryStage {
-  return { groups: null, results: {}, knockout: null, knockoutResults: {} };
+  return { groups: null, results: {}, knockout: null, knockoutResults: {}, schedule: {} };
 }
 
 export const DIVISIONS = ['Masculino', 'Femenino', 'Mixto'] as const;
@@ -154,6 +227,7 @@ export function scopeOf(tournament: Tournament, key: string): CategoryScope {
     results: stage.results,
     knockout: stage.knockout,
     knockoutResults: stage.knockoutResults,
+    schedule: stage.schedule,
   };
 }
 
@@ -164,7 +238,13 @@ export function commitScope(tournament: Tournament, scope: CategoryScope): void 
     results: scope.results,
     knockout: scope.knockout,
     knockoutResults: scope.knockoutResults,
+    schedule: scope.schedule,
   };
+}
+
+/** Key of a match's schedule: "g:groupIndex-matchIndex" or "k:round-index". */
+export function scheduleKey(phase: 'groups' | 'knockout', group: number, index: number): string {
+  return `${phase === 'groups' ? 'g' : 'k'}:${String(group)}-${String(index)}`;
 }
 
 /** Every competition (each category in each division). */

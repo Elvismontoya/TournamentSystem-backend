@@ -44,12 +44,23 @@ import { finalRanking, knockoutFinished, type RankingEntry } from '../domain/ran
 import {
   allScopes,
   competitionsOf,
+  scheduleKey,
   scopeOf,
   type CategoryScope,
   type Competition,
   type Division,
+  type MatchSchedule,
+  type Program,
   type Tournament,
 } from '../models/tournament.ts';
+import {
+  groupKey,
+  groupMatchKey,
+  programPlan,
+  roundKey,
+  type ProgramPlan,
+  type ProgramSlot,
+} from '../domain/program.ts';
 
 /** Tournament settings plus limits, flattened for the frontend (Configuración and the rest). */
 export interface SettingsView {
@@ -108,6 +119,10 @@ export interface KnockoutMatchView {
   advances: Entrant;
   /** The winner already has results in the next match: this one can't change. */
   locked: boolean;
+  /** Day, time and table: its own, or else the program's (null if neither). */
+  schedule: ScheduleView | null;
+  /** The schedule set on this match by hand (it wins over the program's). */
+  ownSchedule: MatchSchedule | null;
 }
 
 export interface KnockoutView extends KnockoutDraw {
@@ -142,6 +157,10 @@ export interface MatchView {
   setWinners: (0 | 1 | null)[];
   /** Scoresheet shorthand from each player's side ("5, -9, 6" or "W.O."). */
   notation: [string, string];
+  /** Day, time and table: its own, or else the group's in the program (null if neither). */
+  schedule: ScheduleView | null;
+  /** The schedule set on this match by hand (it wins over the program's). */
+  ownSchedule: MatchSchedule | null;
 }
 
 export interface GroupView {
@@ -204,6 +223,18 @@ export interface TournamentView {
   nextBib: number;
   /** One competition per category and division ("Sub 19 · Femenino"): they never mix. */
   categories: CategoryView[];
+  /** The event's program, shared by every competition (days × time rows × tables). */
+  program: Program;
+  /** Short codes set by the organizer per competition (the rest use a default). */
+  eventCodes: Partial<Record<string, string>>;
+}
+
+/** A match's day, time and table as shown: its own, or the one the program gives it. */
+export interface ScheduleView extends MatchSchedule {
+  /** End of the program's time row (when it comes from the program). */
+  end: string | null;
+  /** From the program (the group's block or the round's cell), not set on the match. */
+  fromProgram: boolean;
 }
 
 export interface DrawPreview {
@@ -307,11 +338,40 @@ export function knockoutMatchLocked(played: PlayedKnockout, round: number, index
   return fed.some((match) => match?.summary.started ?? false);
 }
 
-function knockoutOf(tournament: CategoryScope): KnockoutView | null {
+/**
+ * A match's schedule: its own (set by hand on the match) or, if it has none, the program's.
+ */
+function scheduleOf(
+  own: MatchSchedule | undefined,
+  fromProgram: ProgramSlot | undefined,
+): Pick<KnockoutMatchView, 'schedule' | 'ownSchedule'> {
+  if (own) return { schedule: { ...own, end: null, fromProgram: false }, ownSchedule: own };
+  if (fromProgram) {
+    const { date, time, end, table } = fromProgram;
+    return { schedule: { date, time, end, table, fromProgram: true }, ownSchedule: null };
+  }
+  return { schedule: null, ownSchedule: null };
+}
+
+function knockoutOf(tournament: CategoryScope, plan: ProgramPlan): KnockoutView | null {
   const { knockout } = tournament;
   const played = knockoutRoundsOf(tournament);
   if (!knockout || !played) return null;
   const rules = knockoutRulesOf(tournament);
+  const roundCount = played.rounds.length;
+
+  // A round's matches fill its cells in the program in order (byes aren't matches).
+  const programSlot = (match: KnockoutMatch): ProgramSlot | undefined => {
+    const thirdPlace = match.round === roundCount - 1 && match.index === 1;
+    const players = 2 ** (roundCount - match.round);
+    const slots = plan.rounds.get(roundKey(tournament.category, players, thirdPlace));
+    if (!slots || match.entrants.some((entrant) => entrant.kind === 'bye')) return undefined;
+    if (thirdPlace) return slots.at(0);
+    const order = (played.rounds[match.round] ?? [])
+      .filter((candidate) => !candidate.entrants.some((entrant) => entrant.kind === 'bye'))
+      .indexOf(match);
+    return order === -1 ? undefined : slots.at(order);
+  };
 
   const matchView = (match: KnockoutMatch, name: string): KnockoutMatchView => {
     const result = match.result ?? { sets: emptySets(rules) };
@@ -327,6 +387,10 @@ function knockoutOf(tournament: CategoryScope): KnockoutView | null {
       playable: match.playable,
       advances: match.advances,
       locked: knockoutMatchLocked(played, match.round, match.index),
+      ...scheduleOf(
+        tournament.schedule[scheduleKey('knockout', match.round, match.index)],
+        programSlot(match),
+      ),
     };
   };
 
@@ -385,7 +449,7 @@ function rankingOf(tournament: CategoryScope): RankingEntry[] | null {
   return finalRanking(played, placings);
 }
 
-function groupStageOf(tournament: CategoryScope): GroupStageView | null {
+function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageView | null {
   const { groups, results } = tournament;
   const { qualifiersPerGroup, groupRules: rules } = tournament.settings;
   if (!groups) return null;
@@ -407,6 +471,12 @@ function groupStageOf(tournament: CategoryScope): GroupStageView | null {
           summary: summarizeMatch(result, rules),
           setWinners: (result?.sets ?? emptySets(rules)).map((set) => setWinner(set, rules)),
           notation: [setNotation(result, 0, rules), setNotation(result, 1, rules)],
+          // Its own schedule, or its own cell in the program, or its group's.
+          ...scheduleOf(
+            tournament.schedule[scheduleKey('groups', groupIndex, index)],
+            plan.matches.get(groupMatchKey(tournament.category, groupIndex, index)) ??
+              plan.groups.get(groupKey(tournament.category, groupIndex)),
+          ),
         };
       }),
       table,
@@ -451,9 +521,13 @@ function seedsOf(tournament: CategoryScope): Player[] {
   return groups.flatMap((group) => group.players.slice(0, 1));
 }
 
-function categoryView(scope: CategoryScope, competition: Competition): CategoryView {
+function categoryView(
+  scope: CategoryScope,
+  competition: Competition,
+  plan: ProgramPlan,
+): CategoryView {
   const ranking = rankingOf(scope);
-  const knockout = isSingleGroup(scope) ? null : knockoutOf(scope);
+  const knockout = isSingleGroup(scope) ? null : knockoutOf(scope, plan);
   const singleGroup = isSingleGroup(scope);
   return {
     name: competition.key,
@@ -461,7 +535,7 @@ function categoryView(scope: CategoryScope, competition: Competition): CategoryV
     division: competition.division,
     registered: scope.players.length,
     seedIds: seedsOf(scope).map((player) => player.id),
-    groupStage: groupStageOf(scope),
+    groupStage: groupStageOf(scope, plan),
     knockout,
     ranking,
     singleGroup,
@@ -471,6 +545,7 @@ function categoryView(scope: CategoryScope, competition: Competition): CategoryV
 }
 
 export function tournamentView(tournament: Tournament): TournamentView {
+  const plan = programPlan(tournament.program);
   return {
     id: tournament.id,
     name: tournament.name,
@@ -479,8 +554,10 @@ export function tournamentView(tournament: Tournament): TournamentView {
     players: tournament.players,
     nextBib: nextFreeBib(tournament.players),
     categories: competitionsOf(tournament.settings).map((competition) =>
-      categoryView(scopeOf(tournament, competition.key), competition),
+      categoryView(scopeOf(tournament, competition.key), competition, plan),
     ),
+    program: tournament.program,
+    eventCodes: tournament.eventCodes,
   };
 }
 

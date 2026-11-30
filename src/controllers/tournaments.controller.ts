@@ -5,6 +5,7 @@ import { textToRows } from '../domain/playerImport.ts';
 import type { Gender } from '../domain/players.ts';
 import { HttpError } from '../httpError.ts';
 import { currentUser } from '../middleware/auth.ts';
+import * as programService from '../services/program.service.ts';
 import * as service from '../services/tournament.service.ts';
 import {
   body,
@@ -326,6 +327,41 @@ export const setKnockoutWalkover: RequestHandler = (request, response) => {
       intParam(request, 'matchIndex'),
       absent === null ? null : side(absent, 'absent'),
     ),
+  );
+};
+
+/**
+ * Day, time and table of a match: { phase: "groups", groupIndex, matchIndex } or
+ * { phase: "knockout", round, matchIndex }, plus { date, time, table } (each null to clear).
+ */
+export const setMatchSchedule: RequestHandler = (request, response) => {
+  const data = body(request);
+  const phase = str(data.phase, 'phase');
+  if (phase !== 'groups' && phase !== 'knockout') {
+    throw new HttpError(400, '«phase» debe ser "groups" o "knockout".');
+  }
+  const target: service.ScheduleTarget =
+    phase === 'groups'
+      ? {
+          phase,
+          groupIndex: int(data.groupIndex, 'groupIndex'),
+          matchIndex: int(data.matchIndex, 'matchIndex'),
+        }
+      : { phase, round: int(data.round, 'round'), matchIndex: int(data.matchIndex, 'matchIndex') };
+  response.json(
+    service.setMatchSchedule(id(request), category(request), target, {
+      date: strOrNull(data.date, 'date'),
+      time: strOrNull(data.time, 'time'),
+      table: intOrNull(data.table, 'table'),
+    }),
+  );
+};
+
+/** The event's program (the whole grid), edited from a competition, and its code: { program, code }. */
+export const saveProgram: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    programService.saveProgram(id(request), category(request), data.program, data.code),
   );
 };
 
