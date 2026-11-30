@@ -1203,6 +1203,59 @@ describe('Crear torneo', () => {
     assert.match(String(early.data.error), /grupos sorteados/);
   });
 
+  it('registra tarjetas y tiempo fuera de cada jugador de un partido, en orden', async () => {
+    const created = await request('POST', '', {
+      ...wizard,
+      name: 'Copa con tarjetas',
+      categories: ['Sub 11'],
+    });
+    const id = `/${String(created.data.id)}`;
+    for (const name of ['Ana', 'Bea', 'Caro']) {
+      await request('POST', `${id}/participantes`, { name, delegation: 'Club', ranking: null });
+    }
+    const stage = `${id}/categorias/${encodeURIComponent('Sub 11 · Mixto')}`;
+    await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
+    const match = { phase: 'groups', groupIndex: 0, matchIndex: 1 };
+    const cardsOf = (view: Record<string, unknown>) =>
+      (
+        categoryOf(view, 'Sub 11 · Mixto')?.groupStage?.groups[0] as unknown as {
+          matches: { cards: [string[], string[]] }[];
+        }
+      ).matches[1]?.cards;
+
+    // AR2 without AR1 is left out; the order is A, AR1, AR2, TO whatever is sent.
+    const set = await request('PUT', `${stage}/tarjetas`, {
+      ...match,
+      side: 1,
+      cards: ['TO', 'AR2', 'A'],
+    });
+    assert.equal(set.status, 200);
+    assert.deepEqual(cardsOf(set.data), [[], ['A', 'TO']]);
+    const more = await request('PUT', `${stage}/tarjetas`, {
+      ...match,
+      side: 0,
+      cards: ['A', 'AR1', 'AR2'],
+    });
+    assert.deepEqual(cardsOf(more.data), [
+      ['A', 'AR1', 'AR2'],
+      ['A', 'TO'],
+    ]);
+
+    const wrong = await request('PUT', `${stage}/tarjetas`, { ...match, side: 0, cards: ['R'] });
+    assert.equal(wrong.status, 400);
+    const missing = await request('PUT', `${stage}/tarjetas`, {
+      ...match,
+      matchIndex: 9,
+      side: 0,
+      cards: ['A'],
+    });
+    assert.equal(missing.status, 404);
+
+    // A new draw clears them.
+    const redrawn = await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
+    assert.deepEqual(cardsOf(redrawn.data), [[], []]);
+  });
+
   it('elimina a todos los jugadores (y sus grupos) solo si no hay resultados', async () => {
     // This one has a result entered: not allowed.
     const blocked = await request('DELETE', '/copa-sub-13-nandu/participantes');

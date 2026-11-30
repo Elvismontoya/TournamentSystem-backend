@@ -56,7 +56,9 @@ import {
   competitionsOfPlayer,
   DEFAULT_PROGRAM_MINUTES,
   DIVISIONS,
+  MATCH_CARDS,
   scheduleKey,
+  type MatchCards,
   scopeOf,
   type Division,
   type CategoryScope,
@@ -1032,8 +1034,9 @@ export function drawTournamentGroups(
   tournament.results = {};
   tournament.knockout = null; // a new group draw invalidates the bracket draw
   tournament.knockoutResults = {};
-  // New groups, new matches: the old schedule no longer applies.
+  // New groups, new matches: the old schedule and cards no longer apply.
   tournament.schedule = {};
+  tournament.cards = {};
   return saveScope(owner, tournament);
 }
 
@@ -1351,6 +1354,9 @@ export function drawTournamentKnockout(tournamentId: string, category: string): 
   tournament.schedule = Object.fromEntries(
     Object.entries(tournament.schedule).filter(([key]) => !key.startsWith('k:')),
   );
+  tournament.cards = Object.fromEntries(
+    Object.entries(tournament.cards).filter(([key]) => !key.startsWith('k:')),
+  );
   return saveScope(owner, tournament);
 }
 
@@ -1464,6 +1470,44 @@ export function updateKnockoutScore(
     side,
     value,
   );
+  return saveScope(owner, tournament);
+}
+
+/* ---------- Cards ---------- */
+
+/**
+ * Sets the cards and time-out of one side of a match. They go in order: AR1 only after A,
+ * AR2 only after AR1 (an earlier one taken out takes the later ones with it); TO once.
+ */
+export function setMatchCards(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  side: 0 | 1,
+  cards: string[],
+): TournamentView {
+  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  const key = scheduledMatchKey(tournament, target);
+  const sent = new Set(cards);
+  for (const card of sent) {
+    if (!(MATCH_CARDS as readonly string[]).includes(card)) {
+      throw new HttpError(400, `«${card}» no es una tarjeta: usa A, AR1, AR2 o TO.`);
+    }
+  }
+  // Each yellow/red needs the card before it.
+  const chosen = MATCH_CARDS.filter((card) => {
+    if (!sent.has(card)) return false;
+    if (card === 'AR1') return sent.has('A');
+    if (card === 'AR2') return sent.has('A') && sent.has('AR1');
+    return true;
+  });
+  const current = tournament.cards[key] ?? [[], []];
+  const next: MatchCards = side === 0 ? [chosen, current[1]] : [current[0], chosen];
+  const others = Object.fromEntries(
+    Object.entries(tournament.cards).filter(([candidate]) => candidate !== key),
+  );
+  tournament.cards =
+    next[0].length === 0 && next[1].length === 0 ? others : { ...others, [key]: next };
   return saveScope(owner, tournament);
 }
 

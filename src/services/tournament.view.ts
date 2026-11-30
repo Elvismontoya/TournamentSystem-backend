@@ -49,6 +49,7 @@ import {
   type CategoryScope,
   type Competition,
   type Division,
+  type MatchCards,
   type MatchSchedule,
   type Program,
   type Tournament,
@@ -123,6 +124,8 @@ export interface KnockoutMatchView {
   schedule: ScheduleView | null;
   /** The schedule set on this match by hand (it wins over the program's). */
   ownSchedule: MatchSchedule | null;
+  /** Cards and time-out of each side (A, AR1, AR2, TO). */
+  cards: MatchCards;
 }
 
 export interface KnockoutView extends KnockoutDraw {
@@ -161,6 +164,8 @@ export interface MatchView {
   schedule: ScheduleView | null;
   /** The schedule set on this match by hand (it wins over the program's). */
   ownSchedule: MatchSchedule | null;
+  /** Cards and time-out of each side (A, AR1, AR2, TO). */
+  cards: MatchCards;
 }
 
 export interface GroupView {
@@ -391,6 +396,7 @@ function knockoutOf(tournament: CategoryScope, plan: ProgramPlan): KnockoutView 
         tournament.schedule[scheduleKey('knockout', match.round, match.index)],
         programSlot(match),
       ),
+      cards: tournament.cards[scheduleKey('knockout', match.round, match.index)] ?? [[], []],
     };
   };
 
@@ -477,6 +483,7 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
             plan.matches.get(groupMatchKey(tournament.category, groupIndex, index)) ??
               plan.groups.get(groupKey(tournament.category, groupIndex)),
           ),
+          cards: tournament.cards[scheduleKey('groups', groupIndex, index)] ?? [[], []],
         };
       }),
       table,

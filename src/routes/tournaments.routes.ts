@@ -57,6 +57,9 @@ tournamentsRouter.put(`${stage}/programacion/grilla`, owner, controller.saveProg
 // Schedule: day, time and table of any match (groups or knockout)
 tournamentsRouter.put(`${stage}/programacion`, owner, controller.setMatchSchedule);
 
+// Cards and time-out (A, AR1, AR2, TO) of one side of any match (groups or knockout)
+tournamentsRouter.put(`${stage}/tarjetas`, owner, controller.setMatchCards);
+
 // Knockout
 tournamentsRouter.post(`${stage}/llaves/sorteo`, owner, controller.drawKnockout);
 tournamentsRouter.put(`${stage}/llaves/posiciones/:position`, owner, controller.moveKnockoutSlot);

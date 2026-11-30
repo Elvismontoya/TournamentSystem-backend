@@ -67,7 +67,22 @@ export interface CategoryStage {
    * "g:groupIndex-matchIndex", knockout ones by "k:round-index". Missing = not scheduled.
    */
   schedule: Partial<Record<string, MatchSchedule>>;
+  /**
+   * Cards and time-outs of each match (same keys as `schedule`): one list per side, in
+   * order. Missing = none.
+   */
+  cards: Partial<Record<string, MatchCards>>;
 }
+
+/**
+ * What the umpire shows a player in a match: A = yellow (warning), AR1 = yellow/red (1 point
+ * to the opponent), AR2 = yellow/red (2 points), TO = time-out (one per player and match).
+ */
+export const MATCH_CARDS = ['A', 'AR1', 'AR2', 'TO'] as const;
+export type MatchCard = (typeof MATCH_CARDS)[number];
+
+/** The cards of each side of a match (side 0 and side 1). */
+export type MatchCards = [MatchCard[], MatchCard[]];
 
 /** Day, time and table of a match; each one can be left empty. */
 export interface MatchSchedule {
@@ -165,7 +180,14 @@ export interface CategoryScope extends CategoryStage {
 }
 
 export function emptyStage(): CategoryStage {
-  return { groups: null, results: {}, knockout: null, knockoutResults: {}, schedule: {} };
+  return {
+    groups: null,
+    results: {},
+    knockout: null,
+    knockoutResults: {},
+    schedule: {},
+    cards: {},
+  };
 }
 
 export const DIVISIONS = ['Masculino', 'Femenino', 'Mixto'] as const;
@@ -228,6 +250,7 @@ export function scopeOf(tournament: Tournament, key: string): CategoryScope {
     knockout: stage.knockout,
     knockoutResults: stage.knockoutResults,
     schedule: stage.schedule,
+    cards: stage.cards,
   };
 }
 
@@ -239,6 +262,7 @@ export function commitScope(tournament: Tournament, scope: CategoryScope): void 
     knockout: scope.knockout,
     knockoutResults: scope.knockoutResults,
     schedule: scope.schedule,
+    cards: scope.cards,
   };
 }
 
