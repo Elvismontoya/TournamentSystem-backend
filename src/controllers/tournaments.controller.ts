@@ -360,7 +360,8 @@ export const setMatchSchedule: RequestHandler = (request, response) => {
 /** The event's program (the whole grid), edited from a competition, and its code: { program, code }. */
 /**
  * Cards and time-out of one side of a match: { phase: "groups", groupIndex, matchIndex } or
- * { phase: "knockout", round, matchIndex }, plus { side: 0 | 1, cards: ["A", "AR1", "TO"…] }.
+ * { phase: "knockout", round, matchIndex }, plus { side: 0 | 1, cards: [...] }, each card "TO"
+ * or { card: "A", reason: "Lanzó la raqueta" }.
  */
 export const setMatchCards: RequestHandler = (request, response) => {
   const data = body(request);
@@ -379,11 +380,11 @@ export const setMatchCards: RequestHandler = (request, response) => {
   const side = data.side;
   if (side !== 0 && side !== 1) throw new HttpError(400, '«side» debe ser 0 o 1.');
   const cards: unknown = data.cards;
-  if (!Array.isArray(cards) || cards.some((card) => typeof card !== 'string')) {
-    throw new HttpError(400, '«cards» debe ser una lista: ["A", "AR1", "AR2", "TO"].');
+  if (!Array.isArray(cards)) {
+    throw new HttpError(400, '«cards» debe ser una lista de tarjetas (A, AR1, AR2, TO).');
   }
   response.json(
-    service.setMatchCards(id(request), category(request), target, side, cards as string[]),
+    service.setMatchCards(id(request), category(request), target, side, cards as unknown[]),
   );
 };
 

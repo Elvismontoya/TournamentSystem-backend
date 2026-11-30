@@ -1219,30 +1219,47 @@ describe('Crear torneo', () => {
     const cardsOf = (view: Record<string, unknown>) =>
       (
         categoryOf(view, 'Sub 11 · Mixto')?.groupStage?.groups[0] as unknown as {
-          matches: { cards: [string[], string[]] }[];
+          matches: { cards: [{ card: string; reason: string | null }[], unknown[]] }[];
         }
       ).matches[1]?.cards;
 
-    // AR2 without AR1 is left out; the order is A, AR1, AR2, TO whatever is sent.
+    // Each card with its reason (a time-out has none). AR2 without AR1 is left out; the order
+    // is A, AR1, AR2, TO whatever is sent.
     const set = await request('PUT', `${stage}/tarjetas`, {
       ...match,
       side: 1,
-      cards: ['TO', 'AR2', 'A'],
+      cards: [
+        { card: 'TO', reason: 'no aplica' },
+        { card: 'AR2', reason: 'x' },
+        { card: 'A', reason: '  Demora el juego ' },
+      ],
     });
     assert.equal(set.status, 200);
-    assert.deepEqual(cardsOf(set.data), [[], ['A', 'TO']]);
+    assert.deepEqual(cardsOf(set.data), [
+      [],
+      [
+        { card: 'A', reason: 'Demora el juego' },
+        { card: 'TO', reason: null },
+      ],
+    ]);
     const more = await request('PUT', `${stage}/tarjetas`, {
       ...match,
       side: 0,
-      cards: ['A', 'AR1', 'AR2'],
+      cards: ['A', { card: 'AR1', reason: 'Lanzó la raqueta' }],
     });
-    assert.deepEqual(cardsOf(more.data), [
-      ['A', 'AR1', 'AR2'],
-      ['A', 'TO'],
+    assert.deepEqual(cardsOf(more.data).at(0), [
+      { card: 'A', reason: null },
+      { card: 'AR1', reason: 'Lanzó la raqueta' },
     ]);
 
     const wrong = await request('PUT', `${stage}/tarjetas`, { ...match, side: 0, cards: ['R'] });
     assert.equal(wrong.status, 400);
+    const long = await request('PUT', `${stage}/tarjetas`, {
+      ...match,
+      side: 0,
+      cards: [{ card: 'A', reason: 'x'.repeat(201) }],
+    });
+    assert.equal(long.status, 400);
     const missing = await request('PUT', `${stage}/tarjetas`, {
       ...match,
       matchIndex: 9,

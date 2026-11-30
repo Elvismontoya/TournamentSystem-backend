@@ -58,6 +58,8 @@ import {
   DIVISIONS,
   MATCH_CARDS,
   scheduleKey,
+  type GivenCard,
+  type MatchCard,
   type MatchCards,
   scopeOf,
   type Division,
@@ -1475,31 +1477,55 @@ export function updateKnockoutScore(
 
 /* ---------- Cards ---------- */
 
+/** Longest reason of a card. */
+const MAX_CARD_REASON = 200;
+
+/** A card sent: "A", or { card: "A", reason: "Lanzó la raqueta" }. */
+function sentCard(value: unknown): GivenCard {
+  const card = typeof value === 'string' ? value : isRecord(value) ? value.card : undefined;
+  if (typeof card !== 'string' || !(MATCH_CARDS as readonly string[]).includes(card)) {
+    throw new HttpError(400, `«${String(card)}» no es una tarjeta: usa A, AR1, AR2 o TO.`);
+  }
+  const raw = isRecord(value) ? value.reason : null;
+  if (raw !== null && raw !== undefined && typeof raw !== 'string') {
+    throw new HttpError(400, 'La razón de la tarjeta debe ser un texto.');
+  }
+  const reason = typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null;
+  if (reason !== null && reason.length > MAX_CARD_REASON) {
+    throw new HttpError(
+      400,
+      `La razón de la tarjeta admite hasta ${String(MAX_CARD_REASON)} caracteres.`,
+    );
+  }
+  // A time-out has no reason.
+  return { card: card as MatchCard, reason: card === 'TO' ? null : reason };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /**
- * Sets the cards and time-out of one side of a match. They go in order: AR1 only after A,
- * AR2 only after AR1 (an earlier one taken out takes the later ones with it); TO once.
+ * Sets the cards and time-out of one side of a match, each card with its reason. They go in
+ * order: AR1 only after A, AR2 only after AR1 (an earlier one taken out takes the later ones
+ * with it); TO once.
  */
 export function setMatchCards(
   tournamentId: string,
   category: string,
   target: ScheduleTarget,
   side: 0 | 1,
-  cards: string[],
+  cards: unknown[],
 ): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
   const key = scheduledMatchKey(tournament, target);
-  const sent = new Set(cards);
-  for (const card of sent) {
-    if (!(MATCH_CARDS as readonly string[]).includes(card)) {
-      throw new HttpError(400, `«${card}» no es una tarjeta: usa A, AR1, AR2 o TO.`);
-    }
-  }
+  const sent = new Map(cards.map(sentCard).map((given) => [given.card, given] as const));
   // Each yellow/red needs the card before it.
-  const chosen = MATCH_CARDS.filter((card) => {
-    if (!sent.has(card)) return false;
-    if (card === 'AR1') return sent.has('A');
-    if (card === 'AR2') return sent.has('A') && sent.has('AR1');
-    return true;
+  const chosen = MATCH_CARDS.flatMap((card): GivenCard[] => {
+    const given = sent.get(card);
+    if (!given) return [];
+    if (card === 'AR1' && !sent.has('A')) return [];
+    if (card === 'AR2' && !(sent.has('A') && sent.has('AR1'))) return [];
+    return [given];
   });
   const current = tournament.cards[key] ?? [[], []];
   const next: MatchCards = side === 0 ? [chosen, current[1]] : [current[0], chosen];

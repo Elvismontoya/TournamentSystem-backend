@@ -81,8 +81,14 @@ export interface CategoryStage {
 export const MATCH_CARDS = ['A', 'AR1', 'AR2', 'TO'] as const;
 export type MatchCard = (typeof MATCH_CARDS)[number];
 
-/** The cards of each side of a match (side 0 and side 1). */
-export type MatchCards = [MatchCard[], MatchCard[]];
+/** A card given, with why (the umpire's reason; none for a time-out). */
+export interface GivenCard {
+  card: MatchCard;
+  reason: string | null;
+}
+
+/** The cards of each side of a match (side 0 and side 1), in order. */
+export type MatchCards = [GivenCard[], GivenCard[]];
 
 /** Day, time and table of a match; each one can be left empty. */
 export interface MatchSchedule {
