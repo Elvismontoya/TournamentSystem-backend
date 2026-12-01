@@ -1,8 +1,10 @@
-// Accounts storage. In memory, created from the fixed accounts (data/accounts.ts) the first
-// time they are needed. Replace with Sequelize queries keeping the same signatures.
+// Accounts storage: in memory, and written to the database when there is one (db/setup.ts).
+// The fixed accounts (data/accounts.ts) are created the first time they are needed; with a
+// database, they are created or updated over the saved ones (same email).
 
-import { randomBytes, scryptSync } from 'node:crypto';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { accountSeeds } from '../data/accounts.ts';
+import { persist } from '../db/persistence.ts';
 import type { User } from '../models/user.ts';
 
 let users: Map<string, User> | null = null;
@@ -13,22 +15,60 @@ export function hashPassword(password: string): string {
   return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
 }
 
-/** Every account by id (created on first use). */
+/** Whether `password` is the one saved as "salt:hash" (in constant time). */
+export function passwordMatches(password: string, saved: string): boolean {
+  const [salt = '', hash = ''] = saved.split(':');
+  const expected = Buffer.from(hash, 'hex');
+  const given = scryptSync(password, salt, expected.length);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/** A new account's id: random, so ids never repeat across restarts or servers. */
+const newUserId = () => `u_${randomBytes(8).toString('hex')}`;
+
+/**
+ * Creates the fixed accounts missing in `saved` (by email) and updates the ones whose name or
+ * password changed in ACCOUNTS; `makeId` gives the new ones their id. Returns the changed ones.
+ */
+function applySeeds(saved: Map<string, User>, makeId: (index: number) => string): User[] {
+  const changed: User[] = [];
+  accountSeeds().forEach(({ name, email, password }, index) => {
+    const wanted = email.trim().toLowerCase();
+    const existing = [...saved.values()].find((user) => user.email === wanted);
+    if (!existing) {
+      const user: User = {
+        id: makeId(index),
+        name: name.trim(),
+        email: wanted,
+        passwordHash: hashPassword(password),
+      };
+      saved.set(user.id, user);
+      changed.push(user);
+    } else if (existing.name !== name.trim() || !passwordMatches(password, existing.passwordHash)) {
+      existing.name = name.trim();
+      existing.passwordHash = hashPassword(password);
+      changed.push(existing);
+    }
+  });
+  return changed;
+}
+
+/** Every account by id (in memory only: the fixed ones, created on first use). */
 function all(): Map<string, User> {
   if (!users) {
-    users = new Map(
-      accountSeeds().map(({ name, email, password }, index) => {
-        const user: User = {
-          id: `u${String(index + 1)}`,
-          name: name.trim(),
-          email: email.trim().toLowerCase(),
-          passwordHash: hashPassword(password),
-        };
-        return [user.id, user];
-      }),
-    );
+    users = new Map();
+    // Short ids in memory (u1, u2…), as there is nothing else to clash with.
+    applySeeds(users, (index) => `u${String(index + 1)}`);
   }
   return users;
+}
+
+/** Replaces the accounts with the saved ones and adds or updates the fixed accounts. */
+export function replaceUsers(saved: User[]): void {
+  users = new Map(saved.map((user) => [user.id, user]));
+  for (const user of applySeeds(users, newUserId)) {
+    persist((store) => store.saveUser(user));
+  }
 }
 
 export function findUser(id: string): User | undefined {

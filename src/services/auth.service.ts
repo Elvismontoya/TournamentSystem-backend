@@ -1,30 +1,22 @@
 // Logging in and out. A session is a random token the frontend sends back in the
-// Authorization header ("Bearer …"); it lives in memory (a restart logs everyone out) and
-// expires after a while: 12 hours, or 30 days with "Recordarme".
+// Authorization header ("Bearer …"); only its hash is kept (session.repository.ts, saved in
+// the database when there is one) and it expires after a while: 12 hours, or 30 days with
+// "Recordarme".
 
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { HttpError } from '../httpError.ts';
 import { publicUser, type PublicUser, type User } from '../models/user.ts';
-import { findUser, findUserByEmail } from '../repositories/user.repository.ts';
+import {
+  deleteSession,
+  findSession,
+  saveSession,
+  tokenHash,
+} from '../repositories/session.repository.ts';
+import { findUser, findUserByEmail, passwordMatches } from '../repositories/user.repository.ts';
 
 const HOUR = 60 * 60 * 1000;
 const SHORT_SESSION = 12 * HOUR;
 const LONG_SESSION = 30 * 24 * HOUR;
-
-interface Session {
-  userId: string;
-  expires: number;
-}
-
-const sessions = new Map<string, Session>();
-
-/** Whether `password` is the one saved as "salt:hash" (in constant time). */
-function passwordMatches(password: string, saved: string): boolean {
-  const [salt = '', hash = ''] = saved.split(':');
-  const expected = Buffer.from(hash, 'hex');
-  const given = scryptSync(password, salt, expected.length);
-  return given.length === expected.length && timingSafeEqual(given, expected);
-}
 
 export interface LoginResult {
   token: string;
@@ -38,7 +30,8 @@ export function login(email: string, password: string, remember: boolean): Login
     throw new HttpError(401, 'Correo o contraseña incorrectos.');
   }
   const token = randomBytes(32).toString('hex');
-  sessions.set(token, {
+  saveSession({
+    tokenHash: tokenHash(token),
     userId: user.id,
     expires: Date.now() + (remember ? LONG_SESSION : SHORT_SESSION),
   });
@@ -46,15 +39,16 @@ export function login(email: string, password: string, remember: boolean): Login
 }
 
 export function logout(token: string): void {
-  sessions.delete(token);
+  deleteSession(tokenHash(token));
 }
 
 /** The account of a session, or undefined if the token is unknown or expired. */
 export function sessionUser(token: string): User | undefined {
-  const session = sessions.get(token);
+  const hash = tokenHash(token);
+  const session = findSession(hash);
   if (!session) return undefined;
   if (session.expires < Date.now()) {
-    sessions.delete(token);
+    deleteSession(hash);
     return undefined;
   }
   return findUser(session.userId);

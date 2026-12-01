@@ -1,0 +1,33 @@
+// Login sessions: in memory, and written to the database when there is one, so a restart
+// doesn't log anyone out. Only the token's hash is kept: someone reading the database can't
+// use it to log in.
+
+import { createHash } from 'node:crypto';
+import { persist } from '../db/persistence.ts';
+import type { StoredSession } from '../db/store.ts';
+
+const sessions = new Map<string, StoredSession>();
+
+/** SHA-256 of a session token (what is saved and looked up). */
+export const tokenHash = (token: string): string =>
+  createHash('sha256').update(token).digest('hex');
+
+/** Replaces the sessions with the saved ones. */
+export function replaceSessions(saved: StoredSession[]): void {
+  sessions.clear();
+  for (const session of saved) sessions.set(session.tokenHash, session);
+}
+
+export function saveSession(session: StoredSession): void {
+  sessions.set(session.tokenHash, session);
+  persist((store) => store.saveSession(session));
+}
+
+export function findSession(hash: string): StoredSession | undefined {
+  return sessions.get(hash);
+}
+
+export function deleteSession(hash: string): void {
+  if (!sessions.delete(hash)) return;
+  persist((store) => store.deleteSession(hash));
+}
