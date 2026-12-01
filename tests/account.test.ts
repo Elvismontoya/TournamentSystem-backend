@@ -131,6 +131,61 @@ describe('Cuentas', () => {
     assert.equal(fresh.status, 200);
   });
 
+  it('mi perfil: resumen, nombre, contraseña y sesiones', async () => {
+    const login = () =>
+      call('POST', '/sesion', { email: 'fija@club.test', password: 'clave-fija' });
+    const here = String((await login()).data.token);
+    const elsewhere = String((await login()).data.token);
+    assert.equal((await call('GET', '/cuenta')).status, 401);
+
+    const shown = await call('GET', '/cuenta', undefined, here);
+    assert.equal(shown.status, 200);
+    assert.equal((shown.data.user as { email: string }).email, 'fija@club.test');
+    const summary = shown.data.summary as {
+      tournaments: number;
+      players: number;
+      sessions: number;
+    };
+    // The fixed account owns the example tournament.
+    assert.equal(summary.tournaments, 1);
+    assert.ok(summary.players > 0);
+    assert.ok(summary.sessions >= 2);
+
+    // The name.
+    assert.equal((await call('PATCH', '/cuenta', { name: 'X' }, here)).status, 400);
+    const renamed = await call('PATCH', '/cuenta', { name: '  Fija   Nueva ' }, here);
+    assert.equal(renamed.data.name, 'Fija Nueva');
+    const me = await call('GET', '/sesion', undefined, here);
+    assert.equal(me.data.name, 'Fija Nueva');
+
+    // The password: the current one must be right, the new one valid and different.
+    const change = (current: string, password: string) =>
+      call('PUT', '/cuenta/contrasena', { current, password }, here);
+    assert.equal((await change('mal-escrita', 'clave-fija-2')).status, 400);
+    assert.equal((await change('clave-fija', 'corta')).status, 400);
+    assert.equal((await change('clave-fija', 'clave-fija')).status, 400);
+    const changed = await change('clave-fija', 'clave-fija-2');
+    assert.equal(changed.status, 200);
+    assert.ok(Number(changed.data.closed) >= 1);
+    // This session goes on; the other device is out.
+    assert.equal((await call('GET', '/sesion', undefined, here)).status, 200);
+    assert.equal((await call('GET', '/sesion', undefined, elsewhere)).status, 401);
+    const fresh = await call('POST', '/sesion', {
+      email: 'fija@club.test',
+      password: 'clave-fija-2',
+    });
+    assert.equal(fresh.status, 200);
+
+    // Log out the other devices.
+    const closed = await call('DELETE', '/cuenta/sesiones', undefined, here);
+    assert.ok(Number(closed.data.closed) >= 1);
+    assert.equal((await call('GET', '/sesion', undefined, String(fresh.data.token))).status, 401);
+    assert.equal((await call('GET', '/sesion', undefined, here)).status, 200);
+
+    // Back to the fixed password, for the next tests.
+    await change('clave-fija-2', 'clave-fija');
+  });
+
   it('una cuenta fija entra sin confirmar el correo', async () => {
     const login = await call('POST', '/sesion', {
       email: 'fija@club.test',

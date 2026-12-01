@@ -32,7 +32,7 @@ const MIN_PASSWORD = 8;
 const MAX_PASSWORD = 200;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function checkedName(name: string): string {
+export function checkedName(name: string): string {
   const trimmed = name.trim().replace(/\s+/g, ' ');
   if (trimmed.length < 2 || trimmed.length > 80) {
     throw new HttpError(400, 'Escribe tu nombre (de 2 a 80 caracteres).');
@@ -48,7 +48,7 @@ function checkedEmail(email: string): string {
   return trimmed;
 }
 
-function checkedPassword(password: string): string {
+export function checkedPassword(password: string): string {
   if (password.length < MIN_PASSWORD || password.length > MAX_PASSWORD) {
     throw new HttpError(
       400,

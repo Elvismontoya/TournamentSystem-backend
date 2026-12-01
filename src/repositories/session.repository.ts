@@ -32,9 +32,25 @@ export function deleteSession(hash: string): void {
   persist((store) => store.deleteSession(hash));
 }
 
-/** Logs an account out everywhere (e.g. after changing its password). */
-export function deleteSessionsOf(userId: string): void {
+/**
+ * Logs an account out everywhere (e.g. after changing its password), but the session `keep`
+ * (a token's hash: the one asking, from its profile). Returns how many were closed.
+ */
+export function deleteSessionsOf(userId: string, keep?: string): number {
+  let closed = 0;
   for (const session of [...sessions.values()]) {
-    if (session.userId === userId) deleteSession(session.tokenHash);
+    if (session.userId === userId && session.tokenHash !== keep) {
+      deleteSession(session.tokenHash);
+      closed++;
+    }
   }
+  return closed;
+}
+
+/** The account's sessions still open (not expired). */
+export function countSessionsOf(userId: string): number {
+  const now = Date.now();
+  return [...sessions.values()].filter(
+    (session) => session.userId === userId && session.expires >= now,
+  ).length;
 }
