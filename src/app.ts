@@ -31,6 +31,11 @@ export function createApp() {
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+  // Behind a proxy (the host's load balancer), the client's IP comes in X-Forwarded-For:
+  // TRUST_PROXY=1 trusts one proxy (needed for the attempt limits to count per client).
+  const proxies = Number(process.env.TRUST_PROXY ?? 0);
+  if (Number.isInteger(proxies) && proxies > 0) app.set('trust proxy', proxies);
+
   app.use(cors(origins));
   app.use(express.json());
 
@@ -46,7 +51,9 @@ export function createApp() {
       return;
     }
     if (error instanceof HttpError) {
-      response.status(error.status).json({ error: error.message, details: error.details });
+      response
+        .status(error.status)
+        .json({ error: error.message, details: error.details, code: error.code });
       return;
     }
     if (error instanceof SyntaxError) {

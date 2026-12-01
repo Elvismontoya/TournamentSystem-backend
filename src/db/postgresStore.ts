@@ -5,7 +5,7 @@
 
 import type { Tournament } from '../models/tournament.ts';
 import type { User } from '../models/user.ts';
-import type { Store, StoredSession } from './store.ts';
+import type { AccountToken, Store, StoredSession } from './store.ts';
 
 /** What the Store needs from a database client: pg's Pool and PGlite both have it. */
 export interface SqlClient {
@@ -41,6 +41,14 @@ CREATE TABLE IF NOT EXISTS torneos (
   actualizado TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS torneos_usuario ON torneos(usuario_id);
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS verificado BOOLEAN NOT NULL DEFAULT true;
+CREATE TABLE IF NOT EXISTS tokens_cuenta (
+  token_hash TEXT PRIMARY KEY,
+  usuario_id TEXT NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  tipo       TEXT NOT NULL CHECK (tipo IN ('verify', 'reset')),
+  expira     TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tokens_cuenta_usuario ON tokens_cuenta(usuario_id);
 `;
 
 /** Creates the tables (if missing) and returns the Store on them. */
@@ -56,13 +64,45 @@ export async function postgresStore(client: SqlClient, close: () => Promise<void
         nombre: string;
         email: string;
         password_hash: string;
-      }>(client, 'SELECT id, nombre, email, password_hash FROM usuarios ORDER BY creado, id');
+        verificado: boolean;
+      }>(
+        client,
+        'SELECT id, nombre, email, password_hash, verificado FROM usuarios ORDER BY creado, id',
+      );
       return rows.map((row) => ({
         id: row.id,
         name: row.nombre,
         email: row.email,
         passwordHash: row.password_hash,
+        verified: row.verificado,
       }));
+    },
+
+    async loadAccountTokens() {
+      const rows = await select<{
+        token_hash: string;
+        usuario_id: string;
+        tipo: 'verify' | 'reset';
+        expira: Date | string;
+      }>(client, 'SELECT token_hash, usuario_id, tipo, expira FROM tokens_cuenta');
+      return rows.map((row) => ({
+        tokenHash: row.token_hash,
+        userId: row.usuario_id,
+        kind: row.tipo,
+        expires: new Date(row.expira).getTime(),
+      }));
+    },
+
+    async saveAccountToken(token: AccountToken) {
+      await client.query(
+        `INSERT INTO tokens_cuenta (token_hash, usuario_id, tipo, expira) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (token_hash) DO NOTHING`,
+        [token.tokenHash, token.userId, token.kind, new Date(token.expires).toISOString()],
+      );
+    },
+
+    async deleteAccountToken(tokenHash: string) {
+      await client.query('DELETE FROM tokens_cuenta WHERE token_hash = $1', [tokenHash]);
     },
 
     async loadTournaments() {
@@ -91,11 +131,12 @@ export async function postgresStore(client: SqlClient, close: () => Promise<void
 
     async saveUser(user: User) {
       await client.query(
-        `INSERT INTO usuarios (id, nombre, email, password_hash) VALUES ($1, $2, $3, $4)
+        `INSERT INTO usuarios (id, nombre, email, password_hash, verificado)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (id) DO UPDATE
            SET nombre = EXCLUDED.nombre, email = EXCLUDED.email,
-               password_hash = EXCLUDED.password_hash`,
-        [user.id, user.name, user.email, user.passwordHash],
+               password_hash = EXCLUDED.password_hash, verificado = EXCLUDED.verificado`,
+        [user.id, user.name, user.email, user.passwordHash, user.verified],
       );
     },
 
@@ -126,7 +167,9 @@ export async function postgresStore(client: SqlClient, close: () => Promise<void
     },
 
     async deleteExpiredSessions(now: number) {
-      await client.query('DELETE FROM sesiones WHERE expira < $1', [new Date(now).toISOString()]);
+      const at = new Date(now).toISOString();
+      await client.query('DELETE FROM sesiones WHERE expira < $1', [at]);
+      await client.query('DELETE FROM tokens_cuenta WHERE expira < $1', [at]);
     },
 
     close,

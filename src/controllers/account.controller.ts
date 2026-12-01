@@ -1,0 +1,36 @@
+// Controllers of the accounts: sign up, confirm the email, and choose a new password.
+import type { RequestHandler } from 'express';
+import * as account from '../services/account.service.ts';
+import { body, str } from './parse.ts';
+
+/** The same answer whether the email has an account or not. */
+const SENT_IF_EXISTS = 'Si el correo tiene una cuenta, te llegará un enlace en unos minutos.';
+
+export const register: RequestHandler = async (request, response) => {
+  const data = body(request);
+  const email = str(data.email, 'email');
+  await account.register(str(data.name, 'name'), email, str(data.password, 'password'));
+  response
+    .status(201)
+    .json({ message: `Te enviamos un enlace a ${email.trim()} para confirmar tu correo.` });
+};
+
+export const verify: RequestHandler = (request, response) => {
+  response.json(account.verifyEmail(str(body(request).token, 'token')));
+};
+
+export const resendVerification: RequestHandler = (request, response) => {
+  account.resendVerification(str(body(request).email, 'email'));
+  response.json({ message: SENT_IF_EXISTS });
+};
+
+export const requestPasswordReset: RequestHandler = (request, response) => {
+  account.requestPasswordReset(str(body(request).email, 'email'));
+  response.json({ message: SENT_IF_EXISTS });
+};
+
+export const resetPassword: RequestHandler = (request, response) => {
+  const data = body(request);
+  account.resetPassword(str(data.token, 'token'), str(data.password, 'password'));
+  response.json({ message: 'Listo: tu contraseña cambió. Inicia sesión con la nueva.' });
+};

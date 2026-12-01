@@ -3,6 +3,7 @@
 // memory (and is lost on restart), as in development and the tests.
 
 import pg from 'pg';
+import { replaceAccountTokens } from '../repositories/accountToken.repository.ts';
 import { replaceSessions } from '../repositories/session.repository.ts';
 import { replaceTournaments } from '../repositories/tournament.repository.ts';
 import { replaceUsers } from '../repositories/user.repository.ts';
@@ -48,4 +49,5 @@ export async function startStorage(store: Store): Promise<void> {
   replaceTournaments(await store.loadTournaments());
   await store.deleteExpiredSessions(Date.now());
   replaceSessions(await store.loadSessions());
+  replaceAccountTokens(await store.loadAccountTokens());
 }

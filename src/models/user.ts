@@ -1,5 +1,5 @@
-// An organizer's account. There is no sign-up: the accounts are fixed (data/accounts.ts).
-// With Sequelize it maps to a Usuario table.
+// An organizer's account: created with the sign-up form (confirmed by email) or from the fixed
+// accounts (data/accounts.ts). Saved in the usuarios table.
 
 export interface User {
   id: string;
@@ -8,6 +8,8 @@ export interface User {
   email: string;
   /** "salt:hash" (scrypt, hex). The password itself is never stored. */
   passwordHash: string;
+  /** The email was confirmed (with the link sent to it): only then can the account log in. */
+  verified: boolean;
 }
 
 /** What the API shows of an account (never the password's hash). */

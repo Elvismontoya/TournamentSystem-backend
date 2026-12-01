@@ -13,16 +13,31 @@ export interface StoredSession {
   expires: number;
 }
 
+/**
+ * A one-time link sent by email: to confirm the account's email ("verify") or to choose a new
+ * password ("reset"). Only the token's hash is kept.
+ */
+export interface AccountToken {
+  tokenHash: string;
+  userId: string;
+  kind: 'verify' | 'reset';
+  /** Milliseconds since 1970 (Date.now()). */
+  expires: number;
+}
+
 export interface Store {
   loadUsers(): Promise<User[]>;
   loadTournaments(): Promise<Tournament[]>;
   loadSessions(): Promise<StoredSession[]>;
+  loadAccountTokens(): Promise<AccountToken[]>;
   saveUser(user: User): Promise<void>;
+  saveAccountToken(token: AccountToken): Promise<void>;
+  deleteAccountToken(tokenHash: string): Promise<void>;
   saveTournament(tournament: Tournament): Promise<void>;
   deleteTournament(id: string): Promise<void>;
   saveSession(session: StoredSession): Promise<void>;
   deleteSession(tokenHash: string): Promise<void>;
-  /** Sessions already expired: deleted from the database. */
+  /** Sessions and email links already expired: deleted from the database. */
   deleteExpiredSessions(now: number): Promise<void>;
   close(): Promise<void>;
 }

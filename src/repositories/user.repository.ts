@@ -1,6 +1,7 @@
 // Accounts storage: in memory, and written to the database when there is one (db/setup.ts).
-// The fixed accounts (data/accounts.ts) are created the first time they are needed; with a
-// database, they are created or updated over the saved ones (same email).
+// Accounts come from the sign-up form, or are the fixed ones (data/accounts.ts), created the
+// first time they are needed; with a database, created or updated over the saved ones (same
+// email).
 
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { accountSeeds } from '../data/accounts.ts';
@@ -36,17 +37,24 @@ function applySeeds(saved: Map<string, User>, makeId: (index: number) => string)
     const wanted = email.trim().toLowerCase();
     const existing = [...saved.values()].find((user) => user.email === wanted);
     if (!existing) {
+      // A fixed account's email is the organizer's own: no need to confirm it.
       const user: User = {
         id: makeId(index),
         name: name.trim(),
         email: wanted,
         passwordHash: hashPassword(password),
+        verified: true,
       };
       saved.set(user.id, user);
       changed.push(user);
-    } else if (existing.name !== name.trim() || !passwordMatches(password, existing.passwordHash)) {
+    } else if (
+      existing.name !== name.trim() ||
+      !existing.verified ||
+      !passwordMatches(password, existing.passwordHash)
+    ) {
       existing.name = name.trim();
       existing.passwordHash = hashPassword(password);
+      existing.verified = true;
       changed.push(existing);
     }
   });
@@ -69,6 +77,20 @@ export function replaceUsers(saved: User[]): void {
   for (const user of applySeeds(users, newUserId)) {
     persist((store) => store.saveUser(user));
   }
+}
+
+/** A new account (from the sign-up form): gets its id and is saved. */
+export function createUser(account: Omit<User, 'id'>): User {
+  const user: User = { id: newUserId(), ...account };
+  all().set(user.id, user);
+  persist((store) => store.saveUser(user));
+  return user;
+}
+
+/** Saves an account's changes (name, password, email confirmed). */
+export function saveUser(user: User): void {
+  all().set(user.id, user);
+  persist((store) => store.saveUser(user));
 }
 
 export function findUser(id: string): User | undefined {

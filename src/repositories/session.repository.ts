@@ -31,3 +31,10 @@ export function deleteSession(hash: string): void {
   if (!sessions.delete(hash)) return;
   persist((store) => store.deleteSession(hash));
 }
+
+/** Logs an account out everywhere (e.g. after changing its password). */
+export function deleteSessionsOf(userId: string): void {
+  for (const session of [...sessions.values()]) {
+    if (session.userId === userId) deleteSession(session.tokenHash);
+  }
+}

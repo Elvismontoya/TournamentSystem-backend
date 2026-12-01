@@ -23,12 +23,29 @@ export interface LoginResult {
   user: PublicUser;
 }
 
+/** Error code of an account whose email isn't confirmed yet (the frontend offers a new link). */
+export const UNCONFIRMED_EMAIL = 'correo-sin-confirmar';
+
 export function login(email: string, password: string, remember: boolean): LoginResult {
   const user = findUserByEmail(email);
   // The same answer for an unknown email and a wrong password: it doesn't tell which.
   if (!user || !passwordMatches(password, user.passwordHash)) {
     throw new HttpError(401, 'Correo o contraseña incorrectos.');
   }
+  // Only once the password is right: it doesn't reveal which emails have an account.
+  if (!user.verified) {
+    throw new HttpError(
+      403,
+      'Confirma tu correo para entrar: abre el enlace que te enviamos.',
+      undefined,
+      UNCONFIRMED_EMAIL,
+    );
+  }
+  return startSession(user, remember);
+}
+
+/** A new session for the account (logged in). */
+export function startSession(user: User, remember: boolean): LoginResult {
   const token = randomBytes(32).toString('hex');
   saveSession({
     tokenHash: tokenHash(token),

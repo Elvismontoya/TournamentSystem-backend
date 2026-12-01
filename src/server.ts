@@ -3,6 +3,7 @@
 import { createApp } from './app.ts';
 import { flushWrites } from './db/persistence.ts';
 import { connectDatabase, startStorage } from './db/setup.ts';
+import { mailConfigured } from './services/mail.service.ts';
 
 const port = Number(process.env.PORT ?? 3000);
 
@@ -16,6 +17,12 @@ if (store) {
   console.log('Datos guardados en PostgreSQL (DATABASE_URL).');
 } else {
   console.log('Sin DATABASE_URL: los datos viven en memoria y se pierden al reiniciar.');
+}
+
+if (!mailConfigured()) {
+  console.log(
+    'Sin RESEND_API_KEY: los correos (confirmar cuenta, cambiar contraseña) no se envían; sus enlaces salen en esta consola.',
+  );
 }
 
 // Express 5 passes listen errors (e.g. port already in use) to this callback.
