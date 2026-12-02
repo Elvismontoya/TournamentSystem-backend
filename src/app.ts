@@ -1,5 +1,6 @@
 // Express app: middleware, routes and error handling (no listen, so it can be tested).
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
+import { waitForWrites } from './db/persistence.ts';
 import { HttpError } from './httpError.ts';
 import { apiRouter } from './routes/index.ts';
 
@@ -39,7 +40,8 @@ export function createApp() {
   app.use(cors(origins));
   app.use(express.json());
 
-  app.use('/api', apiRouter);
+  // Each answer goes out once its changes are saved in the database (db/persistence.ts).
+  app.use('/api', waitForWrites, apiRouter);
 
   app.use((_request, response) => {
     response.status(404).json({ error: 'Ruta no encontrada.' });

@@ -2,6 +2,10 @@
 // tournament is saved whole as a JSONB document (its groups, bracket, program and cards change
 // shape often); its owner and name are columns too, to query them. The tables are created on
 // start if they don't exist.
+//
+// Row level security is on, with no policies: Supabase's public REST API (the anon and
+// authenticated keys) can't read or write any row. The backend is the tables' owner (it
+// creates them), and an owner isn't bound by RLS, so it works as before.
 
 import type { Tournament } from '../models/tournament.ts';
 import type { User } from '../models/user.ts';
@@ -49,6 +53,10 @@ CREATE TABLE IF NOT EXISTS tokens_cuenta (
   expira     TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tokens_cuenta_usuario ON tokens_cuenta(usuario_id);
+ALTER TABLE usuarios ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sesiones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE torneos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tokens_cuenta ENABLE ROW LEVEL SECURITY;
 `;
 
 /** Creates the tables (if missing) and returns the Store on them. */

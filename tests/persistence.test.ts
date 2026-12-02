@@ -143,4 +143,76 @@ describe('Datos guardados en PostgreSQL', () => {
     await startStorage(store);
     assert.equal((await call('GET', '/torneos', token)).status, 401);
   });
+
+  it('las tablas tienen RLS: la API pública de Supabase no las ve', async () => {
+    const tables = await db.query<{ tablename: string; rowsecurity: boolean }>(
+      "SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public'",
+    );
+    assert.ok(tables.rows.length >= 4);
+    for (const table of tables.rows) assert.ok(table.rowsecurity, `${table.tablename} sin RLS`);
+  });
+
+  it('un cambio que no se pudo guardar responde 503 y no queda en memoria', async () => {
+    // A database that fails to save tournaments while `failing` is on.
+    let failing = false;
+    const flaky: Store = {
+      ...store,
+      saveTournament: async (tournament) => {
+        if (failing) throw new Error('la base no responde');
+        await store.saveTournament(tournament);
+      },
+    };
+    await startStorage(flaky);
+    const login = await call('POST', '/sesion', null, {
+      email: OWNER.email,
+      password: OWNER.password,
+    });
+    const token = String(login.data.token);
+    const before = await call('GET', '/torneos', token);
+    const count = (before.data as unknown as unknown[]).length;
+
+    const tournament = (name: string) => ({
+      name,
+      sport: 'Tenis de mesa',
+      format: 'Grupos + eliminación',
+      modalities: ['Individual'],
+      categories: ['Sub 11'],
+      divisions: ['Mixto'],
+      startDate: '2026-12-05',
+      endDate: null,
+      location: '',
+      tables: 4,
+      defaultGroupSize: 3,
+      qualifiersPerGroup: 1,
+      seeded: false,
+      scoring: 'sets',
+      setsPerMatch: 5,
+      gamePoints: 11,
+      winMargin: 2,
+      knockoutSetsPerMatch: 5,
+      thirdPlaceMatch: true,
+      pointsWin: 2,
+      pointsLoss: 1,
+      pointsWalkover: 0,
+    });
+
+    failing = true;
+    const created = await call('POST', '/torneos', token, tournament('Copa perdida'));
+    assert.equal(created.status, 503, JSON.stringify(created.data));
+    assert.match(String(created.data.error), /No se pudo guardar/);
+
+    // Memory was reloaded from the database: the tournament that wasn't saved isn't there.
+    failing = false;
+    const after = await call('GET', '/torneos', token);
+    assert.equal(after.status, 200);
+    const names = (after.data as unknown as { name: string }[]).map((entry) => entry.name);
+    assert.equal(names.length, count);
+    assert.ok(!names.includes('Copa perdida'));
+
+    // Once the database answers again, changes are saved as usual.
+    const saved2 = await call('POST', '/torneos', token, tournament('Copa guardada 2'));
+    assert.equal(saved2.status, 201, JSON.stringify(saved2.data));
+    const saved = await db.query("SELECT 1 FROM torneos WHERE nombre = 'Copa guardada 2'");
+    assert.equal(saved.rows.length, 1, 'ya estaba en la base al responder');
+  });
 });
