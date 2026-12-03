@@ -1,6 +1,7 @@
-// What is stored for a tournament. Today it lives in memory (repositories/); with Sequelize
-// it maps to tables: Torneo, Participante, Grupo, Partido, Resultado.
-// Group tables, positions and qualifiers are NOT stored: they are computed from the results.
+// A tournament as the services work on it. It is saved in relational tables (torneos,
+// competencias, inscripciones, grupos, partidos…): db/tournamentMapper.ts turns one into the
+// other. Group tables, positions and qualifiers are NOT stored: they are computed from the
+// results.
 
 import type { Group, GroupRules, Results } from '../domain/groupStage.ts';
 import type { KnockoutDraw } from '../domain/knockout.ts';

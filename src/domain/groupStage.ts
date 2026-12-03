@@ -1,6 +1,5 @@
 // Group stage rules (table tennis): draw, match order, set/match results, standings and
 // ITTF tie-breaks, manual group changes. Pure functions: no UI, no database, no HTTP.
-// Used today by the frontend (in memory); meant to become part of the backend services.
 
 import { delegationKey, sortByRanking, type Player } from './players.ts';
 

@@ -5,8 +5,17 @@
 import { Router } from 'express';
 import * as controller from '../controllers/tournaments.controller.ts';
 import { requireAuth, requireOwner } from '../middleware/auth.ts';
+import { preloadTournament } from '../repositories/tournament.repository.ts';
 
 export const tournamentsRouter = Router();
+
+// The tournament of the URL is read once, at the start: locked if the request changes it, so
+// two changes to the same tournament take turns instead of overwriting each other.
+tournamentsRouter.param('tournamentId', (request, _response, next, slug: string) => {
+  preloadTournament(slug, request.method !== 'GET').then(() => {
+    next();
+  }, next);
+});
 
 const base = '/:tournamentId';
 /** Each category plays its own competition: groups and bracket go under its name. */

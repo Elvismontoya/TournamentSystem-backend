@@ -1,6 +1,7 @@
 // Express app: middleware, routes and error handling (no listen, so it can be tested).
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
-import { waitForWrites } from './db/persistence.ts';
+import { unitOfWork } from './db/context.ts';
+import type { Database } from './db/database.ts';
 import { HttpError } from './httpError.ts';
 import { apiRouter } from './routes/index.ts';
 
@@ -25,7 +26,8 @@ function cors(allowed: string[]): RequestHandler {
   };
 }
 
-export function createApp() {
+/** The app on a database (already migrated and prepared: db/setup.ts). */
+export function createApp(db: Database) {
   const app = express();
   const origins = (process.env.CORS_ORIGINS ?? 'http://localhost:5173')
     .split(',')
@@ -40,8 +42,9 @@ export function createApp() {
   app.use(cors(origins));
   app.use(express.json());
 
-  // Each answer goes out once its changes are saved in the database (db/persistence.ts).
-  app.use('/api', waitForWrites, apiRouter);
+  // Each request runs in a transaction; its answer goes out once its changes are committed
+  // (db/context.ts).
+  app.use('/api', unitOfWork(db), apiRouter);
 
   app.use((_request, response) => {
     response.status(404).json({ error: 'Ruta no encontrada.' });

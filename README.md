@@ -13,8 +13,10 @@ npm run dev        # http://localhost:3000/api (restarts on change)
 Node 22.18+ runs the `.ts` files directly, with no build step. That is why only erasable syntax
 is used (`erasableSyntaxOnly`): no `enum`s and no `namespace`s.
 
-**Data is in memory for now.** The server starts with the example tournament
-(`open-nacional-2026`, 16 players), and every restart goes back to it.
+**Everything is saved in PostgreSQL** (`DATABASE_URL`, required): a local one in development,
+Supabase or another in production. The tables are created on start (`src/db/migrations.ts`).
+In an empty database outside production the server creates the example tournament
+(`open-nacional-2026`, 16 players) for the first account of `ACCOUNTS`.
 
 ## Configuration (`.env`, see `.env.example`)
 
@@ -22,7 +24,20 @@ is used (`erasableSyntaxOnly`): no `enum`s and no `namespace`s.
 | -------------- | ----------------------- | ----------------------------------------------------------- |
 | `PORT`         | `3000`                  | Port.                                                       |
 | `CORS_ORIGINS` | `http://localhost:5173` | Frontend origins allowed to call the API (comma separated). |
-| `DATABASE_URL` | —                       | Supabase PostgreSQL (when the repositories use it).         |
+| `DATABASE_URL` | — (required)            | PostgreSQL connection string.                               |
+
+## Data model
+
+Relational (`src/db/migrations.ts`): `torneos` → `competencias` (category × division) →
+`grupos`, `cuadros`, `partidos` (with `sets` and `tarjetas`); `inscripciones` and
+`delegaciones` per tournament; `programa_dias` → `programa_filas` → `programa_celdas`;
+catalogs (`deportes`, `formatos`, `modalidades`, `categorias`); accounts (`usuarios`,
+`sesiones`, `tokens_cuenta`); and `eventos` (who changed which result, schedule or cards).
+
+Each request is one transaction (`src/db/context.ts`): the tournament in the URL is read from
+its tables (locked when the request changes it), the services apply the rules of `domain/` to
+it, and before the answer goes out only the rows that changed are written
+(`src/db/tournamentMapper.ts`). An error answer rolls everything back.
 
 ## Layers
 
@@ -36,7 +51,8 @@ is used (`erasableSyntaxOnly`): no `enum`s and no `namespace`s.
 | `controllers/`  | Read the request (type checks, 400), call a service, respond.                                               |
 | `services/`     | The actions: validate, apply the rules (`domain/`), save. `tournament.view.ts` builds what the API returns. |
 | `domain/`       | **Tournament rules**: pure functions (registration, groups, ITTF tie-breaks, brackets).                     |
-| `repositories/` | Storage. Today an in-memory map; later Sequelize + Supabase, same functions.                                |
+| `repositories/` | Storage in PostgreSQL (SQL through `db/`).                                                                  |
+| `db/`           | Connection, migrations, catalogs, the unit of work per request and the tournament ↔ tables mapper.          |
 | `models/`       | What is stored for a tournament.                                                                            |
 | `data/`         | Example tournament (seed).                                                                                  |
 
@@ -69,18 +85,17 @@ The response shapes are in `src/services/tournament.view.ts`. The frontend copie
 
 ## Scripts
 
-| Script              | Does                                   |
-| ------------------- | -------------------------------------- |
-| `npm run dev`       | Development (restarts on change).      |
-| `npm start`         | Production.                            |
-| `npm test`          | Rules tests and API tests (real HTTP). |
-| `npm run typecheck` | TypeScript.                            |
-| `npm run lint`      | ESLint.                                |
-| `npm run format`    | Prettier.                              |
+| Script              | Does                                                              |
+| ------------------- | ----------------------------------------------------------------- |
+| `npm run dev`       | Development (restarts on change).                                 |
+| `npm start`         | Production.                                                       |
+| `npm test`          | Rules and API tests (real HTTP, on PGlite: PostgreSQL in memory). |
+| `npm run typecheck` | TypeScript.                                                       |
+| `npm run lint`      | ESLint.                                                           |
+| `npm run format`    | Prettier.                                                         |
 
 ## Next steps
 
-1. Sequelize + Supabase in `repositories/` (same functions: `findTournament`,
-   `saveTournament`), with Nr. unique per tournament (`UNIQUE (torneo_id, nr)`).
-2. Create and list tournaments (today there is only the example one).
-3. Deploy on Railway (`npm start`) with `CORS_ORIGINS` set to the frontend's domain.
+1. Deploy on Railway (`npm start`) with `DATABASE_URL` (Supabase) and `CORS_ORIGINS` set to
+   the frontend's domain.
+2. A table of people (`jugadores`) reused between tournaments.

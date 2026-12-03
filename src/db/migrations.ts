@@ -1,0 +1,460 @@
+// The database schema, as numbered migrations. Each one runs once, in order, and is recorded in
+// schema_migrations; a database already at the latest version is left as it is. A migration
+// runs in a single transaction: if any statement fails, none of it stays, and the server doesn't
+// start (with a database half migrated it could lose data). No statement that can't run inside
+// a transaction (CREATE INDEX CONCURRENTLY, VACUUM) goes in a migration.
+//
+// To change the schema, add a migration at the end; never edit one that already ran somewhere.
+
+export interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+/**
+ * The relational model. The tournament and its competitions are the root: registrations,
+ * groups, bracket, matches and program hang from them and are deleted with the tournament.
+ * Catalogs and accounts live outside any tournament.
+ *
+ * What can be derived is not stored as the truth: group tables, qualifiers, ranking and the
+ * program's times are computed. A match's sides, state and winner ARE stored, to query them by
+ * SQL, but as a copy recomputed on every save from the draw and the results.
+ *
+ * Keys that change place inside one save (a player's Nr., a group's members, Match IDs after a
+ * redraw) are DEFERRABLE: checked at COMMIT, not row by row.
+ */
+const SCHEMA = `
+CREATE TYPE rama           AS ENUM ('Masculino', 'Femenino', 'Mixto');
+CREATE TYPE genero         AS ENUM ('F', 'M');
+CREATE TYPE puntuacion     AS ENUM ('points', 'sets');
+CREATE TYPE tipo_token     AS ENUM ('verify', 'reset');
+CREATE TYPE fase_partido   AS ENUM ('grupo', 'llave');
+-- bye: one side is an empty position, the other goes through without playing.
+CREATE TYPE estado_partido AS ENUM ('pendiente', 'bye', 'listo', 'en_juego', 'terminado');
+CREATE TYPE tipo_posicion  AS ENUM ('clasificado', 'bye');
+CREATE TYPE tipo_tarjeta   AS ENUM ('A', 'AR1', 'AR2', 'TO');
+CREATE TYPE tipo_celda     AS ENUM ('grupo', 'partido', 'ronda');
+
+-- ===== Cuentas =====
+CREATE TABLE usuarios (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  nombre        text NOT NULL CHECK (char_length(nombre) BETWEEN 1 AND 120),
+  email         text NOT NULL UNIQUE
+                CHECK (email = lower(email) AND char_length(email) BETWEEN 3 AND 254),
+  password_hash text NOT NULL,
+  verificado    boolean NOT NULL DEFAULT false,
+  creado        timestamptz NOT NULL DEFAULT now(),
+  actualizado   timestamptz NOT NULL DEFAULT now()
+);
+
+-- Only the SHA-256 of each token: reading the database doesn't let anyone log in.
+CREATE TABLE sesiones (
+  token_hash text PRIMARY KEY CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  usuario_id uuid NOT NULL REFERENCES usuarios ON DELETE CASCADE,
+  creada     timestamptz NOT NULL DEFAULT now(),
+  expira     timestamptz NOT NULL
+);
+CREATE INDEX sesiones_usuario ON sesiones (usuario_id);
+CREATE INDEX sesiones_expira  ON sesiones (expira);
+
+CREATE TABLE tokens_cuenta (
+  token_hash text PRIMARY KEY CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  usuario_id uuid NOT NULL REFERENCES usuarios ON DELETE CASCADE,
+  tipo       tipo_token NOT NULL,
+  expira     timestamptz NOT NULL
+);
+CREATE INDEX tokens_cuenta_usuario ON tokens_cuenta (usuario_id);
+CREATE INDEX tokens_cuenta_expira  ON tokens_cuenta (expira);
+
+-- ===== Catálogos =====
+CREATE TABLE deportes (
+  id         smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  codigo     text NOT NULL UNIQUE,
+  nombre     text NOT NULL UNIQUE,
+  disponible boolean NOT NULL DEFAULT false
+);
+CREATE TABLE formatos (
+  id         smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  codigo     text NOT NULL UNIQUE,
+  nombre     text NOT NULL UNIQUE,
+  disponible boolean NOT NULL DEFAULT false
+);
+CREATE TABLE modalidades (
+  id                 smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  codigo             text NOT NULL UNIQUE,
+  nombre             text NOT NULL UNIQUE,
+  jugadores_por_lado smallint NOT NULL CHECK (jugadores_por_lado BETWEEN 1 AND 10),
+  disponible         boolean NOT NULL DEFAULT false
+);
+CREATE TABLE categorias (
+  id         smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  deporte_id smallint NOT NULL REFERENCES deportes,
+  codigo     text NOT NULL,
+  nombre     text NOT NULL,
+  edad_max   smallint CHECK (edad_max > 0),          -- NULL = sin límite (Mayores)
+  orden      smallint NOT NULL,
+  UNIQUE (deporte_id, codigo),
+  UNIQUE (deporte_id, nombre)
+);
+
+-- ===== Torneo =====
+CREATE TABLE torneos (
+  id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug                   text NOT NULL UNIQUE
+                         CHECK (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND char_length(slug) <= 80),
+  organizador_id         uuid NOT NULL REFERENCES usuarios,
+  nombre                 text NOT NULL CHECK (char_length(nombre) BETWEEN 1 AND 120),
+  deporte_id             smallint NOT NULL REFERENCES deportes,
+  formato_id             smallint NOT NULL REFERENCES formatos,
+  fecha_inicio           date,
+  fecha_fin              date,
+  lugar                  text NOT NULL DEFAULT '' CHECK (char_length(lugar) <= 120),
+  mesas                  smallint NOT NULL CHECK (mesas BETWEEN 1 AND 100),
+  tamano_grupo           smallint NOT NULL CHECK (tamano_grupo BETWEEN 3 AND 6),
+  clasificados_por_grupo smallint NOT NULL CHECK (clasificados_por_grupo IN (1, 2)),
+  sembrado               boolean NOT NULL,
+  puntuacion             puntuacion NOT NULL,
+  sets_grupo             smallint NOT NULL CHECK (sets_grupo BETWEEN 1 AND 9 AND sets_grupo % 2 = 1),
+  sets_llaves            smallint NOT NULL CHECK (sets_llaves BETWEEN 1 AND 9 AND sets_llaves % 2 = 1),
+  puntos_set             smallint NOT NULL CHECK (puntos_set > 0),
+  margen_set             smallint NOT NULL CHECK (margen_set > 0),
+  puntos_victoria        smallint NOT NULL CHECK (puntos_victoria BETWEEN 0 AND 99),
+  puntos_derrota         smallint NOT NULL CHECK (puntos_derrota BETWEEN 0 AND 99),
+  puntos_wo              smallint NOT NULL CHECK (puntos_wo BETWEEN 0 AND 99),
+  tercer_puesto          boolean NOT NULL,
+  minutos_partido        smallint NOT NULL CHECK (minutos_partido BETWEEN 5 AND 480),
+  minutos_grupo          smallint NOT NULL CHECK (minutos_grupo BETWEEN 5 AND 480),
+  creado                 timestamptz NOT NULL DEFAULT now(),
+  actualizado            timestamptz NOT NULL DEFAULT now(),
+  CHECK (fecha_fin IS NULL OR fecha_inicio IS NULL OR fecha_fin >= fecha_inicio),
+  CHECK (puntos_victoria > puntos_derrota AND puntos_wo <= puntos_derrota)
+);
+CREATE INDEX torneos_organizador ON torneos (organizador_id);
+
+CREATE TABLE torneo_modalidades (
+  torneo_id    uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  modalidad_id smallint NOT NULL REFERENCES modalidades,
+  orden        smallint NOT NULL,
+  PRIMARY KEY (torneo_id, modalidad_id)
+);
+
+-- Each category × division of the tournament ("Sub 19 · Femenino"): it has its own draw.
+CREATE TABLE competencias (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  torneo_id    uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  categoria_id smallint NOT NULL REFERENCES categorias,
+  rama         rama NOT NULL,
+  orden        smallint NOT NULL,
+  codigo       text CHECK (char_length(codigo) BETWEEN 1 AND 8),   -- en la programación
+  UNIQUE (torneo_id, categoria_id, rama),
+  UNIQUE (id, torneo_id)
+);
+
+-- Leagues, clubs or delegations of a tournament. The same name written with other case,
+-- accents or spaces is the same delegation (clave), and its code is the delegation's.
+CREATE TABLE delegaciones (
+  id        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  torneo_id uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  nombre    text NOT NULL CHECK (char_length(nombre) BETWEEN 1 AND 120),
+  clave     text NOT NULL CHECK (clave <> ''),
+  codigo    text CHECK (char_length(codigo) BETWEEN 1 AND 10),
+  UNIQUE (torneo_id, clave) DEFERRABLE INITIALLY DEFERRED,
+  UNIQUE (torneo_id, codigo) DEFERRABLE INITIALLY DEFERRED,
+  UNIQUE (id, torneo_id)
+);
+
+-- ===== Inscripciones =====
+-- A player in a tournament: the person's data and their participation (a reusable table of
+-- people will come when players can be reused between tournaments).
+CREATE TABLE inscripciones (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  torneo_id     uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  numero        integer NOT NULL CHECK (numero > 0),                 -- el Nr.
+  nombre        text NOT NULL CHECK (char_length(nombre) BETWEEN 1 AND 120),
+  genero        genero,
+  ranking       integer CHECK (ranking >= 0),
+  delegacion_id uuid,
+  categoria_id  smallint REFERENCES categorias,                      -- su categoría propia
+  individual    boolean NOT NULL DEFAULT true,
+  pareja_dobles text CHECK (char_length(pareja_dobles) BETWEEN 1 AND 40),
+  pareja_mixtos text CHECK (char_length(pareja_mixtos) BETWEEN 1 AND 40),
+  equipo        text CHECK (char_length(equipo) BETWEEN 1 AND 40),
+  orden         integer NOT NULL,                                    -- lista por ranking
+  creado        timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (torneo_id, numero) DEFERRABLE INITIALLY DEFERRED,
+  UNIQUE (id, torneo_id),
+  FOREIGN KEY (delegacion_id, torneo_id) REFERENCES delegaciones (id, torneo_id)
+    DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX inscripciones_delegacion ON inscripciones (delegacion_id);
+
+-- Every category the player plays in: their own and the older ones they sign up for.
+CREATE TABLE inscripcion_categorias (
+  inscripcion_id uuid NOT NULL REFERENCES inscripciones ON DELETE CASCADE,
+  categoria_id   smallint NOT NULL REFERENCES categorias,
+  orden          smallint NOT NULL,
+  PRIMARY KEY (inscripcion_id, categoria_id)
+);
+
+-- ===== Grupos =====
+CREATE TABLE grupos (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  competencia_id  uuid NOT NULL REFERENCES competencias ON DELETE CASCADE,
+  numero          smallint NOT NULL CHECK (numero >= 1),             -- orden del sorteo
+  nombre          text NOT NULL CHECK (char_length(nombre) BETWEEN 1 AND 20),
+  orden_desempate uuid[],                                            -- sorteo de un empate
+  UNIQUE (competencia_id, numero) DEFERRABLE INITIALLY DEFERRED,
+  UNIQUE (id, competencia_id)
+);
+
+CREATE TABLE grupo_integrantes (
+  grupo_id       uuid NOT NULL,
+  competencia_id uuid NOT NULL,
+  posicion       smallint NOT NULL CHECK (posicion BETWEEN 1 AND 6),
+  inscripcion_id uuid NOT NULL REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  PRIMARY KEY (grupo_id, posicion) DEFERRABLE INITIALLY DEFERRED,
+  UNIQUE (competencia_id, inscripcion_id) DEFERRABLE INITIALLY DEFERRED,  -- un grupo por jugador
+  FOREIGN KEY (grupo_id, competencia_id) REFERENCES grupos (id, competencia_id) ON DELETE CASCADE
+);
+CREATE INDEX grupo_integrantes_inscripcion ON grupo_integrantes (inscripcion_id);
+
+-- ===== Llaves =====
+CREATE TABLE cuadros (
+  competencia_id uuid PRIMARY KEY REFERENCES competencias ON DELETE CASCADE,
+  tamano         smallint NOT NULL
+                 CHECK (tamano BETWEEN 2 AND 1024 AND (tamano & (tamano - 1)) = 0),
+  avisos         text[] NOT NULL DEFAULT '{}'
+);
+
+-- Who takes each position of the bracket: a group's 1st or 2nd, or an empty position (bye).
+CREATE TABLE cuadro_posiciones (
+  competencia_id uuid NOT NULL REFERENCES cuadros ON DELETE CASCADE,
+  posicion       smallint NOT NULL CHECK (posicion >= 1),
+  tipo           tipo_posicion NOT NULL,
+  grupo_id       uuid,
+  puesto         smallint CHECK (puesto IN (1, 2)),
+  PRIMARY KEY (competencia_id, posicion),
+  UNIQUE (competencia_id, grupo_id, puesto) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (grupo_id, competencia_id) REFERENCES grupos (id, competencia_id)
+    DEFERRABLE INITIALLY DEFERRED,
+  CHECK ((tipo = 'bye' AND grupo_id IS NULL AND puesto IS NULL)
+      OR (tipo = 'clasificado' AND grupo_id IS NOT NULL AND puesto IS NOT NULL))
+);
+CREATE INDEX cuadro_posiciones_grupo ON cuadro_posiciones (grupo_id);
+
+-- ===== Partidos =====
+-- Every match of a draw: a group's (created with the group) and the bracket's (created with
+-- it, the match for 3rd place included). What was entered is the truth; sides, state and
+-- winner are a copy recomputed on every save.
+CREATE TABLE partidos (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  competencia_id uuid NOT NULL REFERENCES competencias ON DELETE CASCADE,
+  fase           fase_partido NOT NULL,
+  grupo_id       uuid,
+  ronda          smallint CHECK (ronda >= 0),                 -- 0 = primera ronda
+  posicion       smallint NOT NULL CHECK (posicion >= 0),     -- orden en el grupo o la ronda
+  numero         integer NOT NULL CHECK (numero > 0),         -- Match ID de las planillas
+  lado_1         uuid REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  lado_2         uuid REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  estado         estado_partido NOT NULL,
+  ganador        smallint CHECK (ganador IN (1, 2)),
+  con_resultado  boolean NOT NULL DEFAULT false,
+  sets_cargados  smallint CHECK (sets_cargados BETWEEN 0 AND 9),
+  ausente        smallint CHECK (ausente IN (1, 2)),          -- W.O.: el que no se presentó
+  con_marcador   boolean NOT NULL DEFAULT false,              -- carga 'sets': solo el 3-1
+  marcador_1     smallint CHECK (marcador_1 >= 0),
+  marcador_2     smallint CHECK (marcador_2 >= 0),
+  horario_manual boolean NOT NULL DEFAULT false,              -- el de la grilla se calcula
+  fecha          date,
+  hora           time,
+  mesa           smallint CHECK (mesa BETWEEN 1 AND 100),
+  actualizado    timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (competencia_id, numero) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (grupo_id, competencia_id) REFERENCES grupos (id, competencia_id) ON DELETE CASCADE,
+  CHECK ((fase = 'grupo' AND grupo_id IS NOT NULL AND ronda IS NULL)
+      OR (fase = 'llave' AND grupo_id IS NULL AND ronda IS NOT NULL)),
+  CHECK (lado_1 IS NULL OR lado_2 IS NULL OR lado_1 <> lado_2),
+  CHECK (estado IN ('pendiente', 'bye') OR (lado_1 IS NOT NULL AND lado_2 IS NOT NULL)),
+  CHECK ((estado = 'terminado') = (ganador IS NOT NULL)),
+  CHECK (con_resultado OR (sets_cargados IS NULL AND ausente IS NULL AND NOT con_marcador)),
+  CHECK (con_marcador OR (marcador_1 IS NULL AND marcador_2 IS NULL)),
+  CHECK (horario_manual OR (fecha IS NULL AND hora IS NULL AND mesa IS NULL))
+);
+CREATE UNIQUE INDEX partidos_de_grupo ON partidos (grupo_id, posicion) WHERE fase = 'grupo';
+CREATE UNIQUE INDEX partidos_de_llave ON partidos (competencia_id, ronda, posicion)
+  WHERE fase = 'llave';
+CREATE INDEX partidos_estado ON partidos (competencia_id, estado);
+CREATE INDEX partidos_lado_1 ON partidos (lado_1);
+CREATE INDEX partidos_lado_2 ON partidos (lado_2);
+CREATE INDEX partidos_horario ON partidos (fecha, hora, mesa) WHERE horario_manual;
+
+-- Points of each set (only the sets with something entered).
+CREATE TABLE sets (
+  partido_id uuid NOT NULL REFERENCES partidos ON DELETE CASCADE,
+  numero     smallint NOT NULL CHECK (numero BETWEEN 1 AND 9),
+  puntos_1   smallint CHECK (puntos_1 >= 0),
+  puntos_2   smallint CHECK (puntos_2 >= 0),
+  PRIMARY KEY (partido_id, numero),
+  CHECK (puntos_1 IS NOT NULL OR puntos_2 IS NOT NULL)
+);
+
+-- Cards (A, AR1, AR2) and time-out (TO, one per side and match), in the order given.
+CREATE TABLE tarjetas (
+  partido_id uuid NOT NULL REFERENCES partidos ON DELETE CASCADE,
+  lado       smallint NOT NULL CHECK (lado IN (1, 2)),
+  orden      smallint NOT NULL CHECK (orden >= 1),
+  tipo       tipo_tarjeta NOT NULL,
+  razon      text CHECK (char_length(razon) BETWEEN 1 AND 200),
+  PRIMARY KEY (partido_id, lado, orden),
+  CHECK (tipo <> 'TO' OR razon IS NULL)
+);
+CREATE UNIQUE INDEX tarjetas_un_tiempo_fuera ON tarjetas (partido_id, lado) WHERE tipo = 'TO';
+
+-- ===== Programación =====
+-- One grid for the whole event: days × time rows × tables. A cell holds a whole group, one
+-- group match or a knockout round (the round's matches fill its cells in order); it names the
+-- group by its number, as the draw can be redone after the program is made.
+CREATE TABLE programa_dias (
+  id        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  torneo_id uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  clave     text NOT NULL CHECK (char_length(clave) BETWEEN 1 AND 40),  -- id en la app
+  orden     smallint NOT NULL,
+  fecha     date NOT NULL,
+  UNIQUE (torneo_id, clave),
+  UNIQUE (torneo_id, fecha) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE programa_filas (
+  id     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  dia_id uuid NOT NULL REFERENCES programa_dias ON DELETE CASCADE,
+  clave  text NOT NULL CHECK (char_length(clave) BETWEEN 1 AND 40),
+  orden  smallint NOT NULL,
+  inicio time NOT NULL,
+  fin    time,
+  pausa  text CHECK (char_length(pausa) BETWEEN 1 AND 60),          -- NULL = fila de juego
+  UNIQUE (dia_id, clave),
+  CHECK (fin IS NULL OR fin > inicio)
+);
+
+CREATE TABLE programa_celdas (
+  fila_id          uuid NOT NULL REFERENCES programa_filas ON DELETE CASCADE,
+  mesa             smallint NOT NULL CHECK (mesa BETWEEN 1 AND 100),
+  tipo             tipo_celda NOT NULL,
+  competencia_id   uuid NOT NULL REFERENCES competencias ON DELETE CASCADE,
+  grupo_numero     smallint CHECK (grupo_numero >= 1),
+  partido_posicion smallint CHECK (partido_posicion >= 0),
+  ronda_jugadores  smallint CHECK (ronda_jugadores BETWEEN 2 AND 1024),
+  tercer_puesto    boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (fila_id, mesa),
+  CHECK ((tipo = 'grupo' AND grupo_numero IS NOT NULL AND partido_posicion IS NULL
+          AND ronda_jugadores IS NULL)
+      OR (tipo = 'partido' AND grupo_numero IS NOT NULL AND partido_posicion IS NOT NULL
+          AND ronda_jugadores IS NULL)
+      OR (tipo = 'ronda' AND ronda_jugadores IS NOT NULL AND grupo_numero IS NULL
+          AND partido_posicion IS NULL)),
+  CHECK (NOT tercer_puesto OR (tipo = 'ronda' AND ronda_jugadores = 2))
+);
+CREATE INDEX programa_celdas_competencia ON programa_celdas (competencia_id);
+
+-- ===== Auditoría =====
+-- Who changed what and when. No FK to the tournament: the trail outlives it.
+CREATE TABLE eventos (
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  torneo_id  uuid NOT NULL,
+  usuario_id uuid REFERENCES usuarios ON DELETE SET NULL,
+  entidad    text NOT NULL,                  -- 'partido', 'torneo'…
+  entidad_id uuid,
+  accion     text NOT NULL,                  -- 'resultado', 'horario', 'tarjetas', 'borrado'…
+  antes      jsonb,
+  despues    jsonb,
+  fecha      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX eventos_torneo ON eventos (torneo_id, fecha DESC);
+
+-- ===== actualizado automático =====
+CREATE FUNCTION tocar_actualizado() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW.actualizado := now(); RETURN NEW; END $$;
+CREATE TRIGGER usuarios_actualizado BEFORE UPDATE ON usuarios
+  FOR EACH ROW EXECUTE FUNCTION tocar_actualizado();
+CREATE TRIGGER torneos_actualizado BEFORE UPDATE ON torneos
+  FOR EACH ROW EXECUTE FUNCTION tocar_actualizado();
+CREATE TRIGGER partidos_actualizado BEFORE UPDATE ON partidos
+  FOR EACH ROW EXECUTE FUNCTION tocar_actualizado();
+
+-- ===== Catálogos iniciales =====
+INSERT INTO deportes (codigo, nombre, disponible) VALUES
+  ('tenis-de-mesa', 'Tenis de mesa', true), ('futbol', 'Fútbol', false),
+  ('baloncesto', 'Baloncesto', false), ('voleibol', 'Voleibol', false);
+INSERT INTO formatos (codigo, nombre, disponible) VALUES
+  ('grupos-eliminacion', 'Grupos + eliminación', true),
+  ('eliminacion-directa', 'Eliminación directa', false),
+  ('todos-contra-todos', 'Todos contra todos', false);
+INSERT INTO modalidades (codigo, nombre, jugadores_por_lado, disponible) VALUES
+  ('individual', 'Individual', 1, true), ('dobles', 'Dobles', 2, false),
+  ('dobles-mixtos', 'Dobles mixtos', 2, false), ('equipos', 'Equipos', 3, false);
+INSERT INTO categorias (deporte_id, codigo, nombre, edad_max, orden)
+SELECT d.id, c.codigo, c.nombre, c.edad_max, c.orden
+FROM deportes d, (VALUES ('sub-11', 'Sub 11', 11, 1), ('sub-13', 'Sub 13', 13, 2),
+  ('sub-15', 'Sub 15', 15, 3), ('sub-19', 'Sub 19', 19, 4), ('sub-21', 'Sub 21', 21, 5),
+  ('mayores', 'Mayores', NULL, 6)) AS c (codigo, nombre, edad_max, orden)
+WHERE d.codigo = 'tenis-de-mesa';
+`;
+
+/** RLS on every table, the migrations' own included. Run after every migration. */
+const ROW_SECURITY = `
+DO $$ DECLARE t text; BEGIN
+  FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = current_schema() LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+  END LOOP;
+END $$;
+`;
+
+export const MIGRATIONS: Migration[] = [{ version: 1, name: 'modelo relacional', sql: SCHEMA }];
+
+/** What the migrations need from the database. */
+export interface MigrationClient {
+  query(text: string, params?: unknown[]): Promise<unknown[]>;
+  /** Runs a script of several statements as one implicit transaction (simple query protocol). */
+  exec(script: string): Promise<void>;
+}
+
+/**
+ * Brings the database up to the latest migration. Returns the versions applied now (none if it
+ * was already up to date). Supabase's public REST API can't see any table: row level security
+ * is on in all of them, with no policies (the backend owns the tables, and an owner isn't bound
+ * by RLS). The caller makes sure no other backend migrates at the same time.
+ */
+export async function migrate(
+  client: MigrationClient,
+  migrations: Migration[] = MIGRATIONS,
+): Promise<number[]> {
+  await client.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    version  integer PRIMARY KEY,
+    nombre   text NOT NULL,
+    aplicada timestamptz NOT NULL DEFAULT now()
+  )`);
+  const rows = (await client.query('SELECT version FROM schema_migrations')) as {
+    version: number;
+  }[];
+  const done = new Set(rows.map((row) => row.version));
+
+  const applied: number[] = [];
+  for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
+    if (done.has(migration.version)) continue;
+    // The script, RLS and its record go as one script: PostgreSQL runs the statements of a
+    // single simple query as one implicit transaction, all or nothing. (No explicit BEGIN:
+    // after an error it would leave a pooled connection in a failed transaction.)
+    const record = `INSERT INTO schema_migrations (version, nombre) VALUES (${String(migration.version)}, '${migration.name.replaceAll("'", "''")}');`;
+    try {
+      await client.exec(`${migration.sql}\n${ROW_SECURITY}\n${record}`);
+    } catch (error) {
+      throw new Error(
+        `No se pudo aplicar la migración ${String(migration.version)} (${migration.name}): ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+    applied.push(migration.version);
+  }
+  return applied;
+}

@@ -130,7 +130,7 @@ export function delegationCodeOf(text: string | null | undefined): string | null
 }
 
 /** Delegation name compared ignoring case, accents and extra spaces. */
-function nameKey(text: string): string {
+export function nameKey(text: string): string {
   return text
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
