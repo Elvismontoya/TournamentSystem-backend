@@ -387,6 +387,45 @@ describe('Llave de dobles (sin grupos)', () => {
     assert.equal(seedIds.length, 2);
   });
 
+  it('se programa por rondas de su llave (sin grupos), con su código', async () => {
+    const competition = 'Dobles · Mayores · Masculino';
+    const program = (cells: Record<string, unknown>) => ({
+      program: {
+        days: [
+          {
+            id: 'd1',
+            date: '2026-12-05',
+            rows: [{ id: 'r1', start: '08:00', end: '08:30', pause: null, cells }],
+          },
+        ],
+      },
+      code: 'dm',
+    });
+    const grid = `${stage}/programacion/grilla`;
+    const semis = await request(
+      'PUT',
+      grid,
+      program({ '1': { kind: 'round', competition, players: 4 } }),
+    );
+    assert.equal(semis.status, 200);
+    assert.deepEqual(semis.data.eventCodes, { [competition]: 'DM' });
+    // The semifinal that is played (the other one is a bye) takes the cell's time and table.
+    const played = doubles(semis.data).knockout?.rounds[0]?.find((match) => match.playable) as
+      { schedule?: { time: string; table: number } } | undefined;
+    assert.ok(played?.schedule);
+    assert.equal(played.schedule.time, '08:00');
+    assert.equal(played.schedule.table, 1);
+    // The bracket is of 4: no round of 8; and no groups to place.
+    for (const cell of [
+      { kind: 'round', competition, players: 8 },
+      { kind: 'group', competition, groupIndex: 0 },
+    ]) {
+      assert.equal((await request('PUT', grid, program({ '1': cell }))).status, 400);
+    }
+    // Back to an empty grid, as the next tests expect.
+    assert.equal((await request('PUT', grid, { program: { days: [] }, code: null })).status, 200);
+  });
+
   it('una pareja armada después del sorteo queda fuera hasta ocupar un bye', async () => {
     const libre = playerNamed(data as unknown as ViewData, 'Libre').id;
     const otro = playerNamed(data as unknown as ViewData, 'Otro').id;

@@ -1,6 +1,7 @@
 // Saving the event's program (Programación): one grid of days × time rows × tables shared by
 // every competition, edited from each category, and that category's short code. Everything
-// sent is checked against the drawn groups before it replaces the program; the matches then take their day, time and table from it (tournament.view.ts).
+// sent is checked against the drawn groups (doubles: their pairs' bracket) before it replaces
+// the program; the matches then take their day, time and table from it (tournament.view.ts).
 
 import { pairingsFor } from '../domain/groupStage.ts';
 import { bracketSize } from '../domain/knockout.ts';
@@ -8,6 +9,7 @@ import { HttpError } from '../httpError.ts';
 import {
   competitionsOf,
   DEFAULT_PROGRAM_MINUTES,
+  isDirectKnockout,
   scopeOf,
   type Program,
   type ProgramDay,
@@ -66,16 +68,21 @@ interface Drawn {
 const isIndex = (value: unknown, below: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < below;
 
-function item(value: unknown, competitions: Map<string, Drawn | null>, where: string): ProgramItem {
+function item(
+  value: unknown,
+  competitions: Map<string, Drawn | string>,
+  where: string,
+): ProgramItem {
   if (!isObject(value)) throw new HttpError(400, `${where}: celda no válida.`);
   const competition = typeof value.competition === 'string' ? value.competition : '';
   if (!competitions.has(competition)) {
     throw new HttpError(400, `${where}: el torneo no tiene la competencia «${competition}».`);
   }
-  // The program is made once the groups are drawn: it places real groups and matches.
+  // The program is made once the groups are drawn (doubles: with 2 pairs): it places real
+  // groups, matches and rounds. Before that, the map holds why not.
   const drawn = competitions.get(competition);
-  if (!drawn) {
-    throw new HttpError(400, `${where}: «${competition}» aún no tiene grupos sorteados.`);
+  if (drawn === undefined || typeof drawn === 'string') {
+    throw new HttpError(400, `${where}: «${competition}» ${drawn ?? 'no se puede programar'}.`);
   }
   if (value.kind === 'group' || value.kind === 'match') {
     const { groupIndex } = value;
@@ -121,7 +128,7 @@ function item(value: unknown, competitions: Map<string, Drawn | null>, where: st
 function row(
   value: unknown,
   tables: number,
-  competitions: Map<string, Drawn | null>,
+  competitions: Map<string, Drawn | string>,
   day: string,
 ): ProgramRow {
   if (!isObject(value)) throw new HttpError(400, `${day}: fila no válida.`);
@@ -157,7 +164,7 @@ function row(
 function checkedProgram(
   value: unknown,
   tables: number,
-  competitions: Map<string, Drawn | null>,
+  competitions: Map<string, Drawn | string>,
 ): Program {
   const daysSent = isObject(value) && Array.isArray(value.days) ? value.days : null;
   if (!daysSent) throw new HttpError(400, '«program» debe ser { days: [...] }.');
@@ -231,9 +238,16 @@ export function saveProgram(
   }
   // Every competition with its draw: the grid is shared, so a row can hold several categories.
   const drawn = new Map(
-    competitionsOf(tournament.settings).map(({ key }): [string, Drawn | null] => {
-      const { groups, knockout } = scopeOf(tournament, key);
-      if (!groups || groups.length === 0) return [key, null];
+    competitionsOf(tournament.settings).map((competition): [string, Drawn | string] => {
+      const { key } = competition;
+      const { groups, knockout, pairs } = scopeOf(tournament, key);
+      // Doubles have no groups: their rounds go in once there are 2 pairs (the bracket they
+      // make, or the one drawn).
+      if (isDirectKnockout(competition)) {
+        if (!knockout && pairs.length < 2) return [key, 'aún no tiene 2 parejas'];
+        return [key, { groupMatches: [], bracket: knockout?.size ?? bracketSize(pairs.length) }];
+      }
+      if (!groups || groups.length === 0) return [key, 'aún no tiene grupos sorteados'];
       return [
         key,
         {

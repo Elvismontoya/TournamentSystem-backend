@@ -50,7 +50,9 @@ by the sum of both rankings are seeded (1 at the top, 2 at the bottom, 3-4 in th
 quarter of the bracket), the byes go against the best seeds, and pairs of the same delegation
 meet as late as possible. A slot is then `{ kind: 'entry', id }` (the pair's id). A competition
 with a single pair (and no bracket) has nobody to play: that pair is its champion and the
-competition is over; a second pair opens it again.
+competition is over; a second pair opens it again. In the program (Programación) a doubles
+competition only has rounds of its bracket, once it has 2 pairs (its default codes are DM, DF
+and XD; individual, IM and IF).
 
 Each request is one transaction (`src/db/context.ts`): the tournament in the URL is read from
 its tables (locked when the request changes it), the services apply the rules of `domain/` to
