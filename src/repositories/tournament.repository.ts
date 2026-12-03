@@ -1,86 +1,106 @@
-// Tournament storage: in memory, and written to the database when there is one (db/setup.ts).
-// Without a database it starts with the example tournament and is lost when the server stops.
+// Tournaments, in PostgreSQL. A request reads the tournament of its URL once (preload, in the
+// router) and the services work on it in memory; saveTournament marks it changed, and its rows
+// are written before the request's transaction commits (db/context.ts). Reading it again in
+// the same request gives the same object.
 
+import { currentWork, sql } from '../db/context.ts';
 import {
-  EXAMPLE_PLAYERS,
-  EXAMPLE_SETTINGS,
-  EXAMPLE_TOURNAMENT,
-} from '../data/exampleTournament.ts';
-import { persist } from '../db/persistence.ts';
-import { sortByRanking } from '../domain/players.ts';
-import {
-  DEFAULT_PROGRAM_MINUTES,
-  type CategoryStage,
-  type Tournament,
-} from '../models/tournament.ts';
-import { firstUser } from './user.repository.ts';
-
-const tournaments = new Map<string, Tournament>();
-
-/** The example tournament, owned by the first account. */
-function exampleTournament(): Tournament {
-  return {
-    ...EXAMPLE_TOURNAMENT,
-    ownerId: firstUser().id,
-    settings: structuredClone(EXAMPLE_SETTINGS),
-    players: sortByRanking(EXAMPLE_PLAYERS.map((player) => ({ ...player }))),
-    stages: {},
-    program: { days: [], minutes: { ...DEFAULT_PROGRAM_MINUTES } },
-    eventCodes: {},
-  };
-}
-
-tournaments.set(EXAMPLE_TOURNAMENT.id, exampleTournament());
+  loadTournamentById,
+  loadTournamentRows,
+  newLoadedTournament,
+} from '../db/tournamentMapper.ts';
+import type { Tournament } from '../models/tournament.ts';
 
 /**
- * A tournament read back from the database, ready to use: its groups hold the same Player
- * objects as its players again (saved as JSON they come back as copies, and editing a player
- * relies on them being the same), and a field added after it was saved gets its default.
+ * Reads a tournament (by its slug) into the unit of work, so findTournament has it. With
+ * `lock`, nobody else can change it until this transaction ends: requests that change it take
+ * turns, and none overwrites another's change.
  */
-function revive(saved: Tournament): Tournament {
-  // As saved, any field added later may be missing.
-  const tournament = saved as Omit<Tournament, 'program' | 'eventCodes'> &
-    Partial<Pick<Tournament, 'program' | 'eventCodes'>>;
-  const byId = new Map(tournament.players.map((player) => [player.id, player]));
-  for (const stage of Object.values(tournament.stages) as (Partial<CategoryStage> | undefined)[]) {
-    if (!stage) continue;
-    stage.schedule ??= {};
-    stage.cards ??= {};
-    for (const group of stage.groups ?? []) {
-      group.players = group.players.map((player) => byId.get(player.id) ?? player);
-    }
+export async function preloadTournament(slug: string, lock: boolean): Promise<void> {
+  const work = currentWork();
+  if (work.tournaments.has(slug)) return;
+  work.tournaments.set(slug, await loadTournamentRows(work.sql, slug, lock));
+}
+
+/** A tournament already read in this request (preloadTournament), or undefined. */
+export function findTournament(slug: string): Tournament | undefined {
+  const { tournaments } = currentWork();
+  if (!tournaments.has(slug)) {
+    throw new Error(`El torneo «${slug}» no se leyó en esta petición (preloadTournament).`);
   }
-  return {
-    ...tournament,
-    program: tournament.program ?? { days: [], minutes: { ...DEFAULT_PROGRAM_MINUTES } },
-    eventCodes: tournament.eventCodes ?? {},
-  };
+  return tournaments.get(slug)?.tournament;
 }
 
-/** Replaces the tournaments with the saved ones (none saved yet: the example one). */
-export function replaceTournaments(saved: Tournament[]): void {
-  tournaments.clear();
-  for (const tournament of saved) tournaments.set(tournament.id, revive(tournament));
-  if (saved.length === 0) saveTournament(exampleTournament());
+/** Whether a slug is used by a tournament (to give a new one a free slug). */
+export async function slugTaken(slug: string): Promise<boolean> {
+  const rows = await sql().query('SELECT 1 FROM torneos WHERE slug = $1', [slug]);
+  return rows.length > 0;
 }
 
-export function findTournament(id: string): Tournament | undefined {
-  return tournaments.get(id);
-}
-
-/** The tournaments of an organizer, in creation order. */
-export function listTournaments(ownerId: string): Tournament[] {
-  return [...tournaments.values()].filter((tournament) => tournament.ownerId === ownerId);
-}
-
+/** Marks the tournament changed (a new one too): its rows are written before the commit. */
 export function saveTournament(tournament: Tournament): void {
-  tournaments.set(tournament.id, tournament);
-  persist((store) => store.saveTournament(tournament));
+  const work = currentWork();
+  if (!work.tournaments.get(tournament.id)) {
+    work.tournaments.set(tournament.id, newLoadedTournament(tournament));
+  }
+  work.dirty.add(tournament.id);
 }
 
-/** Returns false if there was no tournament with that id. */
-export function deleteTournament(id: string): boolean {
-  if (!tournaments.delete(id)) return false;
-  persist((store) => store.deleteTournament(id));
+/** Deletes a tournament read in this request. Returns false if there was none. */
+export function deleteTournament(slug: string): boolean {
+  const work = currentWork();
+  const loaded = work.tournaments.get(slug);
+  if (!loaded) return false;
+  work.deleted.set(slug, loaded);
+  work.tournaments.set(slug, null);
   return true;
+}
+
+/** One line of "Mis torneos", straight from the tables (no tournament is read whole). */
+export interface TournamentListing {
+  slug: string;
+  name: string;
+  sportId: number;
+  formatId: number;
+  modalityIds: number[];
+  /** Category of each competition, in order (repeated once per division). */
+  categoryIds: number[];
+  startDate: string | null;
+  registered: number;
+}
+
+/** An organizer's tournaments, in creation order. */
+export async function listTournaments(ownerId: string): Promise<TournamentListing[]> {
+  return sql().query<TournamentListing>(
+    `SELECT t.slug, t.nombre AS name, t.deporte_id AS "sportId", t.formato_id AS "formatId",
+            ARRAY(SELECT modalidad_id FROM torneo_modalidades m WHERE m.torneo_id = t.id
+                  ORDER BY m.orden)::int[] AS "modalityIds",
+            ARRAY(SELECT categoria_id FROM competencias c WHERE c.torneo_id = t.id
+                  ORDER BY c.orden)::int[] AS "categoryIds",
+            t.fecha_inicio::text AS "startDate",
+            (SELECT count(*) FROM inscripciones i WHERE i.torneo_id = t.id)::int AS registered
+     FROM torneos t WHERE t.organizador_id = $1 ORDER BY t.creado, t.id`,
+    [ownerId],
+  );
+}
+
+/** Every tournament of an organizer, read whole (only to read: Mi perfil). */
+export async function tournamentsOf(ownerId: string): Promise<Tournament[]> {
+  const { sql: query } = currentWork();
+  const found = await query.query<{ id: string }>(
+    'SELECT id FROM torneos WHERE organizador_id = $1 ORDER BY creado, id',
+    [ownerId],
+  );
+  const tournaments: Tournament[] = [];
+  for (const { id } of found) {
+    const loaded = await loadTournamentById(query, id);
+    if (loaded) tournaments.push(loaded.tournament);
+  }
+  return tournaments;
+}
+
+/** Whether there is any tournament at all (the example one is made only in an empty base). */
+export async function anyTournament(): Promise<boolean> {
+  const rows = await sql().query('SELECT 1 FROM torneos LIMIT 1');
+  return rows.length > 0;
 }

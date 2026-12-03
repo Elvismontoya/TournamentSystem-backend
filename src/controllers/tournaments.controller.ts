@@ -67,14 +67,14 @@ function settingsBody(data: Record<string, unknown>): service.SettingsUpdate {
   };
 }
 
-export const listTournaments: RequestHandler = (_request, response) => {
-  response.json(service.listTournaments(currentUser(response).id));
+export const listTournaments: RequestHandler = async (_request, response) => {
+  response.json(await service.listTournaments(currentUser(response).id));
 };
 
-export const createTournament: RequestHandler = (request, response) => {
+export const createTournament: RequestHandler = async (request, response) => {
   response
     .status(201)
-    .json(service.createTournament(settingsBody(body(request)), currentUser(response).id));
+    .json(await service.createTournament(settingsBody(body(request)), currentUser(response).id));
 };
 
 export const updateSettings: RequestHandler = (request, response) => {
@@ -165,12 +165,26 @@ export const importPlayers: RequestHandler = (request, response) => {
   const data = body(request);
   const rows = data.rows === undefined ? textToRows(str(data.text, 'text')) : rowsOf(data.rows);
   const map = categoryMapOf(data.categoryMap);
+  const codes = codeMapOf(data.codeMap);
   if (data.dryRun === true) {
-    response.json(service.previewImport(id(request), rows, map));
+    response.json(service.previewImport(id(request), rows, map, codes));
     return;
   }
-  response.status(201).json(service.importPlayers(id(request), rows, map));
+  response.status(201).json(service.importPlayers(id(request), rows, map, codes));
 };
+
+/** { "ANGELÓPOLIS": "ANG" } — invalid code of the file → the code written for it. */
+function codeMapOf(value: unknown): service.CodeMap {
+  if (value === undefined || value === null) return {};
+  if (
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    !Object.values(value).every((code) => typeof code === 'string')
+  ) {
+    throw new HttpError(400, '«codeMap» debe ser un objeto { código del archivo: código }.');
+  }
+  return value;
+}
 
 /** { "JUVENIL": "Sub 19", "PREJUVENIL": null } — file category → tournament category or null. */
 function categoryMapOf(value: unknown): service.CategoryMap {

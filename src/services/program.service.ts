@@ -179,6 +179,15 @@ function checkedProgram(
   if (new Set(days.map((day) => day.date)).size !== days.length) {
     throw new HttpError(400, 'Hay dos días con la misma fecha en la programación.');
   }
+  // Each day and each row of a day is told apart by its id.
+  if (new Set(days.map((day) => day.id)).size !== days.length) {
+    throw new HttpError(400, 'Hay dos días con el mismo id en la programación.');
+  }
+  for (const day of days) {
+    if (new Set(day.rows.map((entry) => entry.id)).size !== day.rows.length) {
+      throw new HttpError(400, `${day.date}: hay dos filas con el mismo id.`);
+    }
+  }
   return { days, minutes: checkedMinutes(isObject(value) ? value.minutes : undefined) };
 }
 

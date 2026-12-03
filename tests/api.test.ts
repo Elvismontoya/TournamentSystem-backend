@@ -2,8 +2,8 @@
 // Run with: npm test
 
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
+import { startTestApp } from './testApp.ts';
 
 type Json = Record<string, unknown> & {
   error?: string;
@@ -18,7 +18,7 @@ let base = '';
 let api = '';
 /** "Bearer …" of the owner's session, sent with every request of these tests. */
 let auth = '';
-let close: () => void = () => undefined;
+let close: () => Promise<void> = () => Promise.resolve();
 
 async function logIn(account: { email: string; password: string }): Promise<string> {
   const response = await fetch(`${api}/sesion`, {
@@ -31,18 +31,19 @@ async function logIn(account: { email: string; password: string }): Promise<stri
 }
 
 before(async () => {
-  // The accounts are read when the app first needs them: set them before loading it.
+  // The fixed accounts are created on start, from ACCOUNTS.
   process.env.ACCOUNTS = JSON.stringify([OWNER, OTHER]);
-  const { createApp } = await import('../src/app.ts');
-  const server = createApp().listen(0);
-  await new Promise((resolve) => server.once('listening', resolve));
-  api = `http://localhost:${String((server.address() as AddressInfo).port)}/api`;
+  const app = await startTestApp();
+  api = app.api;
   base = `${api}/torneos/open-nacional-2026`;
-  close = () => server.close();
+  close = async () => {
+    await app.stop();
+    await app.db.close();
+  };
   auth = await logIn(OWNER);
 });
-after(() => {
-  close();
+after(async () => {
+  await close();
 });
 
 /** The example tournament's only category: groups and bracket go under it. */
@@ -815,6 +816,42 @@ describe('Crear torneo', () => {
     assert.equal(again.status, 400);
   });
 
+  it('al importar, un código de liga no válido se reemplaza por el que escriba el organizador (o queda sin código)', async () => {
+    const id = '/copa-sub-13-nandu-2';
+    const rows = [
+      ['NOMBRE', 'CODIGO', 'GENERO', 'IND', 'CATEG'],
+      ['Lina Mora', 'ANGELÓPOLIS', 'F', 'X', 'SUB11'],
+      ['Sara Mora', 'ANGELÓPOLIS', 'F', 'X', 'SUB11'],
+    ];
+    const url = `${id}/participantes/importar`;
+    const preview = await request('POST', url, { rows, dryRun: true });
+    assert.deepEqual(preview.data.errors, []);
+    assert.deepEqual(preview.data.badCodes, [{ code: 'ANGELÓPOLIS', count: 2, replacement: null }]);
+    assert.deepEqual(preview.data.notices, [
+      '«ANGELÓPOLIS»: el código de liga es de hasta 10 letras o números; escribe uno en su lugar o se importa sin código (la liga conserva su nombre).',
+    ]);
+    // A code written that isn't valid either blocks the import.
+    const wrong = await request('POST', url, {
+      rows,
+      dryRun: true,
+      codeMap: { ANGELÓPOLIS: 'ANGEL POLIS' },
+    });
+    assert.deepEqual(wrong.data.errors, [
+      '«ANGEL POLIS» (en lugar de «ANGELÓPOLIS»): el código de liga es de hasta 10 letras o números.',
+    ]);
+    const imported = await request('POST', url, { rows, codeMap: { ANGELÓPOLIS: 'ang' } });
+    assert.equal(imported.status, 201);
+    const players = (
+      imported.data.view as {
+        players: { name: string; delegation: string; delegationCode: string | null }[];
+      }
+    ).players.filter((player) => player.name.endsWith('Mora'));
+    assert.deepEqual(
+      players.map((player) => `${player.delegation} ${String(player.delegationCode)}`),
+      ['ANGELÓPOLIS ANG', 'ANGELÓPOLIS ANG'],
+    );
+  });
+
   it('con un grupo único no hay llaves: la tabla del grupo es el resultado final', async () => {
     const id = '/copa-sub-13-nandu';
     // Sub 11 has a single group of 3 (match 0 already 3-1): play the other two.
@@ -1348,7 +1385,8 @@ describe('Sesión y dueño del torneo', () => {
     assert.ok(list.every((tournament) => tournament.id !== 'open-nacional-2026'));
     assert.equal((await send('GET', base, other)).status, 403);
     const own = (await (await send('GET', base, auth)).json()) as Json;
-    assert.equal(own.ownerId, 'u1');
+    const me = (await (await send('GET', `${api}/sesion`, auth)).json()) as Json;
+    assert.equal(own.ownerId, me.id);
 
     const edit = await send('POST', `${base}/participantes`, other, { name: 'Intruso' });
     assert.equal(edit.status, 403);

@@ -41,6 +41,7 @@ import {
   individualPlayers,
   INDIVIDUAL_ONLY,
   MAX_CODE_LENGTH,
+  nameKey,
   nextFreeBib,
   sortByRanking,
   withOwnCategory,
@@ -68,11 +69,13 @@ import {
   type Tournament,
   type TournamentSettings,
 } from '../models/tournament.ts';
+import * as catalog from '../db/catalog.ts';
 import {
   deleteTournament as removeTournament,
   findTournament,
   listTournaments as findAllTournaments,
   saveTournament,
+  slugTaken,
 } from '../repositories/tournament.repository.ts';
 import {
   drawPreview,
@@ -385,12 +388,16 @@ function checkedSettings(
       `${homeless.name} (${homeless.category ?? 'sin categoría'}, ${genderName(homeless)}) se quedaría sin competencia: elimínalo o cámbialo antes de quitar esa categoría o rama.`,
     );
   }
+  const sport = text(update.sport, 'el deporte', true);
+  const format = text(update.format, 'el formato', true);
+  const modalities = names(update.modalities, 'modalidad');
+  checkCatalog(sport, format, modalities, categories);
   return {
     name,
     settings: {
-      sport: text(update.sport, 'el deporte', true),
-      format: text(update.format, 'el formato', true),
-      modalities: names(update.modalities, 'modalidad'),
+      sport,
+      format,
+      modalities,
       categories,
       divisions,
       startDate,
@@ -411,6 +418,31 @@ function checkedSettings(
       thirdPlaceMatch,
     },
   };
+}
+
+/**
+ * Sport, format and modalities must be in their catalogs and available (the others are shown
+ * as coming soon); the categories, the sport's.
+ */
+function checkCatalog(
+  sport: string,
+  format: string,
+  modalities: string[],
+  categories: string[],
+): void {
+  const chosen = catalog.findSport(sport);
+  if (!chosen?.available) throw new HttpError(400, `«${sport}» no es un deporte disponible.`);
+  if (!catalog.findFormat(format)?.available) {
+    throw new HttpError(400, `«${format}» no es un formato disponible.`);
+  }
+  const modality = modalities.find((name) => !catalog.findModality(name)?.available);
+  if (modality !== undefined) {
+    throw new HttpError(400, `«${modality}» no es una modalidad disponible.`);
+  }
+  const category = categories.find((name) => !catalog.findCategory(chosen.id, name));
+  if (category !== undefined) {
+    throw new HttpError(400, `«${category}» no es una categoría de ${sport}.`);
+  }
 }
 
 /**
@@ -490,17 +522,17 @@ export function updateSettings(tournamentId: string, update: SettingsUpdate): To
   return save(tournament);
 }
 /** URL-friendly id from the name ("Open Nacional 2026" → "open-nacional-2026"), unique. */
-function newTournamentId(name: string): string {
+async function newTournamentId(name: string): Promise<string> {
   const base =
     name
       .normalize('NFD')
       .replace(/\p{Diacritic}/gu, '')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 60) || 'torneo';
+      .slice(0, 60)
+      .replace(/^-+|-+$/g, '') || 'torneo';
   let id = base;
-  for (let copy = 2; findTournament(id); copy++) id = `${base}-${String(copy)}`;
+  for (let copy = 2; await slugTaken(id); copy++) id = `${base}-${String(copy)}`;
   return id;
 }
 
@@ -508,7 +540,10 @@ function newTournamentId(name: string): string {
  * Creates a tournament with every setting from the creation wizard (no players yet), owned by
  * the organizer who creates it.
  */
-export function createTournament(input: SettingsUpdate, ownerId: string): TournamentView {
+export async function createTournament(
+  input: SettingsUpdate,
+  ownerId: string,
+): Promise<TournamentView> {
   const draft: Tournament = {
     id: '',
     name: '',
@@ -520,7 +555,7 @@ export function createTournament(input: SettingsUpdate, ownerId: string): Tourna
     eventCodes: {},
   };
   const { name, settings } = checkedSettings(draft, input);
-  return save({ ...draft, id: newTournamentId(name), name, settings });
+  return save({ ...draft, id: await newTournamentId(name), name, settings });
 }
 
 /** One line of "Mis torneos". */
@@ -536,16 +571,17 @@ export interface TournamentSummary {
 }
 
 /** An organizer's tournaments ("Mis torneos"). */
-export function listTournaments(ownerId: string): TournamentSummary[] {
-  return findAllTournaments(ownerId).map(({ id, name, settings, players }) => ({
-    id,
-    name,
-    sport: settings.sport,
-    format: settings.format,
-    modalities: settings.modalities,
-    categories: settings.categories,
-    startDate: settings.startDate,
-    registered: players.length,
+export async function listTournaments(ownerId: string): Promise<TournamentSummary[]> {
+  return (await findAllTournaments(ownerId)).map((listing) => ({
+    id: listing.slug,
+    name: listing.name,
+    sport: catalog.sportName(listing.sportId),
+    format: catalog.formatName(listing.formatId),
+    modalities: listing.modalityIds.map(catalog.modalityName),
+    // One competition per category and division: each category once, in order.
+    categories: [...new Set(listing.categoryIds.map(catalog.categoryName))],
+    startDate: listing.startDate,
+    registered: listing.registered,
   }));
 }
 
@@ -560,8 +596,57 @@ const CODE_PATTERN = new RegExp(String.raw`^[\p{L}\p{N}]{1,${String(MAX_CODE_LEN
 
 const capitalize = (text: string) => text.charAt(0).toLocaleUpperCase('es') + text.slice(1);
 
+/** Longest name of a player or a delegation. */
+const MAX_PLAYER_TEXT = 120;
+
+function checkLengths(entry: Pick<NewPlayer, 'name' | 'delegation'>): void {
+  if (entry.name.trim().length > MAX_PLAYER_TEXT) {
+    throw new HttpError(
+      400,
+      `El nombre del jugador admite hasta ${String(MAX_PLAYER_TEXT)} caracteres.`,
+    );
+  }
+  if (entry.delegation.trim().length > MAX_PLAYER_TEXT) {
+    throw new HttpError(
+      400,
+      `La liga, delegación o club admite hasta ${String(MAX_PLAYER_TEXT)} caracteres.`,
+    );
+  }
+}
+
+/**
+ * The delegation as the tournament already has it: a name written with other case, accents or
+ * spaces is the same delegation, spelled as it was first registered, and with its code when
+ * none is given.
+ */
+function joinDelegation(
+  others: Player[],
+  delegation: string,
+  code: string | null,
+): Pick<Player, 'delegation' | 'delegationCode'> {
+  const key = nameKey(delegation);
+  const same = key === '' ? [] : others.filter((other) => nameKey(other.delegation) === key);
+  return {
+    delegation: same.at(0)?.delegation ?? delegation,
+    delegationCode:
+      code ?? same.find((other) => other.delegationCode !== null)?.delegationCode ?? null,
+  };
+}
+
+/** A delegation has one name and one code: every player of it gets them. */
+function shareDelegation(players: Player[], { delegation, delegationCode }: Player): void {
+  const key = nameKey(delegation);
+  if (key === '') return;
+  for (const player of players) {
+    if (nameKey(player.delegation) !== key) continue;
+    player.delegation = delegation;
+    if (delegationCode !== null) player.delegationCode = delegationCode;
+  }
+}
+
 function validateNewPlayer(entry: NewPlayer, players: Player[]): void {
   if (entry.name.trim() === '') throw new HttpError(400, 'Escribe el nombre del jugador.');
+  checkLengths(entry);
   // Required by hand ("Independiente" if none); imported lists may still leave it empty.
   if (entry.delegation.trim() === '') {
     throw new HttpError(400, 'Escribe la liga, delegación o club del jugador.');
@@ -627,7 +712,16 @@ function divisionProblem(
 /** Registers players: there is no limit of places ("cupos"). */
 function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
   const assigned: number[] = [];
-  const added = entries.map((entry): Player => {
+  const added: Player[] = [];
+  for (const entry of entries) {
+    checkLengths(entry);
+    const code = delegationCodeOf(entry.delegationCode);
+    if (code !== null && !CODE_PATTERN.test(code)) {
+      throw new HttpError(
+        400,
+        `${entry.name.trim()}: el código de liga es de hasta ${String(MAX_CODE_LENGTH)} letras o números.`,
+      );
+    }
     const bib = entry.bib ?? nextFreeBib(tournament.players, assigned);
     assigned.push(bib);
     const category = categoryFor(tournament, entry.category);
@@ -638,25 +732,25 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
         ...(entry.categories ?? []).filter((name) => tournament.settings.categories.includes(name)),
       ]),
     ];
-    return {
+    added.push({
       id: crypto.randomUUID(),
       bib,
       name: entry.name.trim(),
-      delegation: entry.delegation.trim(),
-      delegationCode: delegationCodeOf(entry.delegationCode),
+      ...joinDelegation([...tournament.players, ...added], entry.delegation.trim(), code),
       ranking: entry.ranking,
       gender: entry.gender ?? null,
       category,
       categories,
       modalities: entry.modalities ?? { ...INDIVIDUAL_ONLY },
-    };
-  });
+    });
+  }
   for (const player of added) {
     const problem = divisionProblem(tournament.settings, player);
     if (problem) throw new HttpError(400, `${player.name}: ${problem}.`);
   }
   // Players added after the draw stay "sin grupo" until placed by hand or redrawn.
   tournament.players = sortByRanking([...tournament.players, ...added]);
+  for (const player of added) shareDelegation(tournament.players, player);
   return added;
 }
 
@@ -725,20 +819,34 @@ export function updatePlayer(
       `${player.name} está en el Grupo ${placed.group} de ${placed.key}: sácalo del grupo antes de cambiarle la categoría o el género.`,
     );
   } // Gender only changes when sent; modalities stay as imported.
+  const delegation = entry.delegation.trim();
+  const sameDelegation = nameKey(delegation) === nameKey(player.delegation);
+  // The code only changes when sent; moved to another delegation, it takes that one's.
+  const code =
+    entry.delegationCode === undefined
+      ? sameDelegation
+        ? player.delegationCode
+        : null
+      : delegationCodeOf(entry.delegationCode);
+  // The same delegation written another way renames it (for all its players); another one
+  // is joined as the tournament has it.
+  const joined = sameDelegation
+    ? { delegation, delegationCode: code }
+    : joinDelegation(
+        tournament.players.filter((candidate) => candidate !== player),
+        delegation,
+        code,
+      );
   Object.assign(player, {
     name: entry.name.trim(),
-    delegation: entry.delegation.trim(),
-    // Only changes when sent.
-    delegationCode:
-      entry.delegationCode === undefined
-        ? player.delegationCode
-        : delegationCodeOf(entry.delegationCode),
+    ...joined,
     ranking: entry.ranking,
     bib: entry.bib,
     category,
     categories,
     gender,
   });
+  shareDelegation(tournament.players, player);
   tournament.players = sortByRanking(tournament.players);
   return save(tournament);
 }
@@ -806,6 +914,21 @@ export interface ImportPreview {
   /** What the import does on its own, not blocking it (e.g. a Nr. already taken, changed). */
   notices: string[];
   fileCategories: FileCategory[];
+  /** League codes of the file that aren't valid codes (too long, spaces…). */
+  badCodes: BadCode[];
+}
+
+/** The code the organizer writes for each invalid code of the file (missing = no code). */
+export type CodeMap = Partial<Record<string, string>>;
+
+/** A league code of the file that isn't a valid code. */
+export interface BadCode {
+  /** As in the file. */
+  code: string;
+  /** Players to import with it. */
+  count: number;
+  /** The valid code written for it (`codeMap`), or null: imported without code. */
+  replacement: string | null;
 }
 
 /** A registered player signed up for more categories by an import. */
@@ -826,6 +949,7 @@ export function previewImport(
   tournamentId: string,
   rows: string[][],
   categoryMap: CategoryMap = {},
+  codeMap: CodeMap = {},
 ): ImportPreview {
   const tournament = load(tournamentId);
   const { categories } = tournament.settings;
@@ -867,6 +991,8 @@ export function previewImport(
   let skippedExisting = 0;
   // Categories marked in the file that the tournament doesn't have.
   const ignoredCategories = new Set<string>();
+  // Codes in the file that aren't valid codes, by code.
+  const badCodes = new Map<string, BadCode & { written: string | null }>();
   // Players already registered, by name and category: a list sent again doesn't duplicate them
   // (but the categories newly marked for them are added).
   const registered = new Map(
@@ -903,12 +1029,13 @@ export function previewImport(
       } else skippedExisting++;
       continue;
     }
+    const code = codeFromFile(player.delegationCode ?? null, codeMap, badCodes);
     players.push({
       ...player,
+      delegationCode: code,
       category: target,
       ...(player.categories === undefined ? {} : { categories: [...new Set([target, ...marked])] }),
     });
-    const code = player.delegationCode ?? null;
     const conflict = delegationCodeConflict(delegations, player.delegation, code);
     if (conflict) errors.push(`${player.name}: ${conflict}.`);
     else delegations.push({ delegation: player.delegation, delegationCode: code });
@@ -918,6 +1045,7 @@ export function previewImport(
     });
     if (problem) errors.push(`${player.name}: ${problem}.`);
   }
+  reportBadCodes([...badCodes.values()], errors, notices);
   if (ignoredCategories.size > 0) {
     notices.unshift(
       `${[...ignoredCategories].join(', ')}: no ${ignoredCategories.size === 1 ? 'es categoría' : 'son categorías'} de este torneo; esas X no se tienen en cuenta.`,
@@ -932,7 +1060,55 @@ export function previewImport(
     updates,
     notices,
     fileCategories,
+    badCodes: [...badCodes.values()].map(({ code, count, replacement }) => ({
+      code,
+      count,
+      replacement,
+    })),
   };
+}
+
+/**
+ * The code a player of the file gets: the file's when it is a valid code; otherwise the one
+ * the organizer wrote for it (`codeMap`), or none. Each invalid one is counted in `badCodes`.
+ */
+function codeFromFile(
+  code: string | null,
+  codeMap: CodeMap,
+  badCodes: Map<string, BadCode & { written: string | null }>,
+): string | null {
+  if (code === null || CODE_PATTERN.test(code)) return code;
+  let entry = badCodes.get(code);
+  if (!entry) {
+    const written = delegationCodeOf(codeMap[code]);
+    const valid = written !== null && CODE_PATTERN.test(written);
+    entry = { code, count: 0, replacement: valid ? written : null, written };
+    badCodes.set(code, entry);
+  }
+  entry.count++;
+  return entry.replacement;
+}
+
+/** A code written that isn't valid blocks the import; one left empty is only a notice. */
+function reportBadCodes(
+  badCodes: (BadCode & { written: string | null })[],
+  errors: string[],
+  notices: string[],
+): void {
+  const rule = `el código de liga es de hasta ${String(MAX_CODE_LENGTH)} letras o números`;
+  for (const { code, written, replacement } of badCodes) {
+    if (written !== null && replacement === null) {
+      errors.push(`«${written}» (en lugar de «${code}»): ${rule}.`);
+    }
+  }
+  const empty = badCodes.filter((entry) => entry.written === null).map((entry) => entry.code);
+  if (empty.length > 0) {
+    const listed = empty.map((code) => '«' + code + '»').join(', ');
+    const plural = empty.length === 1 ? '' : 'n';
+    notices.unshift(
+      `${listed}: ${rule}; escribe uno en su lugar o se importa${plural} sin código (la liga conserva su nombre).`,
+    );
+  }
 }
 
 /** A person's name to compare: lowercase, without accents nor extra spaces. */
@@ -969,9 +1145,10 @@ export function importPlayers(
   tournamentId: string,
   rows: string[][],
   categoryMap: CategoryMap = {},
+  codeMap: CodeMap = {},
 ): { view: TournamentView; added: Player[] } {
   const tournament = load(tournamentId);
-  const { players, errors, updates } = previewImport(tournamentId, rows, categoryMap);
+  const { players, errors, updates } = previewImport(tournamentId, rows, categoryMap, codeMap);
   if (errors.length > 0) {
     throw new HttpError(400, 'Hay problemas por resolver antes de importar.', errors);
   }
