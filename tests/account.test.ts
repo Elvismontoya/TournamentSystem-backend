@@ -4,10 +4,13 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import type { Database } from '../src/db/database.ts';
 import type { Mail } from '../src/services/mail.service.ts';
 import { startTestApp } from './testApp.ts';
 
 let api = '';
+/** The database of the app, to start a second server on it. */
+let database: Database;
 let close: () => Promise<void> = () => Promise.resolve();
 let outbox: Mail[] = [];
 
@@ -43,6 +46,7 @@ before(async () => {
   ({ outbox } = await import('../src/services/mail.service.ts'));
   const app = await startTestApp();
   api = app.api;
+  database = app.db;
   close = async () => {
     await app.stop();
     await app.db.close();
@@ -207,5 +211,28 @@ describe('Cuentas', () => {
     // Another email isn't blocked by them.
     const other = await call('POST', '/sesion', { email: ANA.email, password: 'nueva-clave-ana' });
     assert.equal(other.status, 200);
+  });
+
+  it('dos servidores con la misma base de datos comparten el límite', async () => {
+    const second = await startTestApp(database);
+    const logIn = async (on: string) =>
+      (
+        await fetch(`${on}/sesion`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'nadie@club.test', password: 'cualquiera' }),
+        })
+      ).status;
+    try {
+      const tries = [];
+      for (let attempt = 0; attempt < 5; attempt++) tries.push(await logIn(api));
+      for (let attempt = 0; attempt < 5; attempt++) tries.push(await logIn(second.api));
+      assert.ok(tries.every((status) => status === 401));
+      // The 11th, on either server, is one too many.
+      assert.equal(await logIn(second.api), 429);
+      assert.equal(await logIn(api), 429);
+    } finally {
+      await second.stop();
+    }
   });
 });

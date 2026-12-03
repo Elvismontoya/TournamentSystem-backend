@@ -378,7 +378,7 @@ describe('Esquema y mantenimiento', () => {
     );
   });
 
-  it('la limpieza borra las sesiones vencidas', async () => {
+  it('la limpieza borra las sesiones y los contadores de intentos vencidos', async () => {
     const [user] = await rows<{ id: string }>('SELECT id FROM usuarios LIMIT 1');
     assert.ok(user);
     const expired = 'a'.repeat(64);
@@ -387,11 +387,24 @@ describe('Esquema y mantenimiento', () => {
       await saveSession({ tokenHash: expired, userId: user.id, expires: Date.now() - 1000 });
       await saveSession({ tokenHash: valid, userId: user.id, expires: Date.now() + 60_000 });
     });
+    await rows(
+      `INSERT INTO intentos (clave, cantidad, reinicia) VALUES
+         ($1, 3, now() - interval '1 minute'), ($2, 3, now() + interval '1 hour')`,
+      [expired, valid],
+    );
     await cleanExpired(db);
     const [gone, kept] = await inTransaction(db, () =>
       Promise.all([findSession(expired), findSession(valid)]),
     );
     assert.equal(gone, undefined);
     assert.ok(kept);
+    const attempts = await rows<{ clave: string }>(
+      'SELECT clave FROM intentos WHERE clave = ANY($1)',
+      [[expired, valid]],
+    );
+    assert.deepEqual(
+      attempts.map((row) => row.clave),
+      [valid],
+    );
   });
 });

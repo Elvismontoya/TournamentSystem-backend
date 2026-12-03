@@ -4,6 +4,7 @@ import { unitOfWork } from './db/context.ts';
 import type { Database } from './db/database.ts';
 import { HttpError } from './httpError.ts';
 import { apiRouter } from './routes/index.ts';
+import { limitsRouter } from './routes/limits.routes.ts';
 
 /**
  * CORS for the frontend, which runs on another origin (another port in development, another
@@ -82,9 +83,9 @@ export function createApp(db: Database) {
     );
   });
 
-  // Each request runs in a transaction; its answer goes out once its changes are committed
-  // (db/context.ts).
-  app.use('/api', unitOfWork(db), apiRouter);
+  // The attempt limits count first, each on its own (routes/limits.routes.ts). Then each request
+  // runs in a transaction; its answer goes out once its changes are committed (db/context.ts).
+  app.use('/api', limitsRouter(db), unitOfWork(db), apiRouter);
 
   app.use((_request, response) => {
     response.status(404).json({ error: 'Ruta no encontrada.' });

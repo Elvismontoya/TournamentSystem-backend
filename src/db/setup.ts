@@ -8,6 +8,7 @@ import { DEFAULT_PROGRAM_MINUTES, type Tournament } from '../models/tournament.t
 import { EXAMPLE_SETTINGS, EXAMPLE_TOURNAMENT, examplePlayers } from '../data/exampleTournament.ts';
 import { sortByRanking } from '../domain/players.ts';
 import { deleteExpiredAccountTokens } from '../repositories/accountToken.repository.ts';
+import { deleteExpiredAttempts } from '../repositories/attempt.repository.ts';
 import { deleteExpiredSessions } from '../repositories/session.repository.ts';
 import { anyTournament, saveTournament } from '../repositories/tournament.repository.ts';
 import { seedAccounts } from '../repositories/user.repository.ts';
@@ -112,15 +113,16 @@ export async function prepareData(db: Database): Promise<void> {
   await cleanExpired(db);
 }
 
-/** Deletes the sessions and email links already expired. */
+/** Deletes the sessions, email links and attempt counts already expired. */
 export async function cleanExpired(db: Database): Promise<void> {
-  const [sessions, links] = await inTransaction(db, async () => [
+  const [sessions, links, attempts] = await inTransaction(db, async () => [
     await deleteExpiredSessions(),
     await deleteExpiredAccountTokens(),
+    await deleteExpiredAttempts(),
   ]);
-  if (sessions + links > 0) {
+  if (sessions + links + attempts > 0) {
     console.log(
-      `Limpieza: ${String(sessions)} sesiones y ${String(links)} enlaces de correo vencidos.`,
+      `Limpieza: ${String(sessions)} sesiones, ${String(links)} enlaces de correo y ${String(attempts)} contadores de intentos vencidos.`,
     );
   }
 }

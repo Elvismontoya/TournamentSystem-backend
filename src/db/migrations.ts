@@ -410,7 +410,23 @@ DO $$ DECLARE t text; BEGIN
 END $$;
 `;
 
-export const MIGRATIONS: Migration[] = [{ version: 1, name: 'modelo relacional', sql: SCHEMA }];
+/**
+ * The attempt limits (logging in, signing up, asking for a link), shared by every backend: one
+ * row per action and client, only the hash of its key (it carries the IP and the email).
+ */
+const ATTEMPTS = `
+CREATE TABLE intentos (
+  clave    text PRIMARY KEY CHECK (clave ~ '^[0-9a-f]{64}$'),
+  cantidad integer NOT NULL CHECK (cantidad >= 1),
+  reinicia timestamptz NOT NULL                       -- cuando la cuenta vuelve a cero
+);
+CREATE INDEX intentos_reinicia ON intentos (reinicia);
+`;
+
+export const MIGRATIONS: Migration[] = [
+  { version: 1, name: 'modelo relacional', sql: SCHEMA },
+  { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
+];
 
 /** What the migrations need from the database. */
 export interface MigrationClient {
