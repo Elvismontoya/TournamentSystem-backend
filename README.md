@@ -77,8 +77,10 @@ the `GET`), with everything already computed.
 | POST   | `/llaves/sorteo`                                          | —                                         |
 | PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                |
 
-Plus `GET /api/health`. Errors answer `{ error, details? }` (e.g. one message per invalid line
-of an imported list).
+Plus `GET /api/health`: `{ status: 'ok', database: 'ok' }` once the database answers a query,
+503 if it doesn't within 5 s (for the host's health check). Errors answer `{ error, details? }`
+(e.g. one message per invalid line of an imported list). JSON bodies are up to 5 MB; a larger
+one answers 413.
 
 The response shapes are in `src/services/tournament.view.ts`. The frontend copies them in its
 `src/api/types.ts`: when they change, update both.

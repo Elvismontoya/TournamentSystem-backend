@@ -26,6 +26,34 @@ function cors(allowed: string[]): RequestHandler {
   };
 }
 
+/** Largest JSON body accepted. */
+const BODY_LIMIT = '5mb';
+const TOO_LARGE =
+  'Los datos enviados son demasiado grandes (máximo 5 MB). Si es una lista, impórtala en partes.';
+const DATABASE_DOWN = 'La base de datos no responde.';
+/** How long the health check waits for the database. */
+const HEALTH_TIMEOUT_MS = 5000;
+
+/** The body was over BODY_LIMIT (express.json's error). */
+function tooLarge(error: unknown): boolean {
+  return (error as { type?: unknown } | null)?.type === 'entity.too.large';
+}
+
+/** A query that must answer within HEALTH_TIMEOUT_MS. */
+async function checkDatabase(db: Database): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Sin respuesta en ${String(HEALTH_TIMEOUT_MS)} ms`));
+    }, HEALTH_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([db.transaction((sql) => sql.query('SELECT 1')), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The app on a database (already migrated and prepared: db/setup.ts). */
 export function createApp(db: Database) {
   const app = express();
@@ -40,7 +68,19 @@ export function createApp(db: Database) {
   if (Number.isInteger(proxies) && proxies > 0) app.set('trust proxy', proxies);
 
   app.use(cors(origins));
-  app.use(express.json());
+  // An imported list (up to a 2 MB spreadsheet) goes as JSON: it can weigh more than the file.
+  app.use(express.json({ limit: BODY_LIMIT }));
+
+  // For the host: ok only if the database answers too (so it restarts or warns when it doesn't).
+  app.get('/api/health', (_request, response) => {
+    checkDatabase(db).then(
+      () => response.json({ status: 'ok', database: 'ok' }),
+      (error: unknown) => {
+        console.error('La base de datos no responde:', error);
+        response.status(503).json({ status: 'error', error: DATABASE_DOWN });
+      },
+    );
+  });
 
   // Each request runs in a transaction; its answer goes out once its changes are committed
   // (db/context.ts).
@@ -59,6 +99,10 @@ export function createApp(db: Database) {
       response
         .status(error.status)
         .json({ error: error.message, details: error.details, code: error.code });
+      return;
+    }
+    if (tooLarge(error)) {
+      response.status(413).json({ error: TOO_LARGE });
       return;
     }
     if (error instanceof SyntaxError) {

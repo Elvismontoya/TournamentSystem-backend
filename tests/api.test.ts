@@ -105,6 +105,28 @@ describe('API del torneo', () => {
     assert.equal(view.groupStage, null);
   });
 
+  it('la prueba de salud consulta la base de datos', async () => {
+    const response = await fetch(`${api}/health`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: 'ok', database: 'ok' });
+  });
+
+  it('un cuerpo de más de 5 MB se rechaza con 413 y un mensaje claro', async () => {
+    // About 8 MB of JSON.
+    const rows = Array.from({ length: 100_000 }, (_, index) => ({
+      NOMBRE: `Jugador con un nombre bastante largo ${String(index)}`,
+      LIGA: 'Liga de prueba',
+    }));
+    const response = await fetch(`${base}/participantes/importar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: auth },
+      body: JSON.stringify({ rows, dryRun: true }),
+    });
+    assert.equal(response.status, 413);
+    const { error } = (await response.json()) as { error: string };
+    assert.match(error, /demasiado grandes/);
+  });
+
   it('404 si el torneo no existe', async () => {
     const response = await fetch(base.replace('open-nacional-2026', 'no-existe'), {
       headers: { Authorization: auth },
