@@ -32,6 +32,7 @@ import {
   moveSlot,
   type BracketSlot,
 } from '../domain/knockout.ts';
+import { pairGenderProblem, pairsFromLabels, type LabeledPair } from '../domain/pairs.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
 import { withMovedCompetitions } from '../domain/program.ts';
 import {
@@ -43,20 +44,29 @@ import {
   MAX_CODE_LENGTH,
   nameKey,
   nextFreeBib,
+  PAIR_MODALITIES,
+  participantName,
   sortByRanking,
   withOwnCategory,
+  type Gender,
   type NewPlayer,
+  type Pair,
+  type PairModality,
   type Player,
+  type PlayerModalities,
 } from '../domain/players.ts';
 import { HttpError } from '../httpError.ts';
 import {
   allScopes,
   commitScope,
+  competitionKey,
+  competitionOfPair,
   competitionOfPlayer,
   competitionsOf,
   competitionsOfPlayer,
   DEFAULT_PROGRAM_MINUTES,
   DIVISIONS,
+  INDIVIDUAL,
   MATCH_CARDS,
   scheduleKey,
   type GivenCard,
@@ -367,9 +377,13 @@ function checkedSettings(
 
   const categories = names(update.categories, 'categoría');
   const divisions = divisionsOf(update.divisions ?? current.divisions);
-  // Every competition that goes away must have nothing drawn, and every player must still
-  // have a competition (their category, and their gender's division unless it is mixed).
-  const next = { ...current, categories, divisions };
+  const sport = text(update.sport, 'el deporte', true);
+  const format = text(update.format, 'el formato', true);
+  const modalities = names(update.modalities, 'modalidad');
+  // Every competition that goes away must have nothing drawn; every individual player must
+  // still have a competition (their category, and their gender's division unless it is
+  // mixed), and so must every pair (its modality, category and division).
+  const next = { ...current, modalities, categories, divisions };
   const keys = new Set(competitionsOf(next).map((competition) => competition.key));
   const moves = movedStages(current.divisions, divisions, categories);
   for (const scope of allScopes(tournament)) {
@@ -380,17 +394,29 @@ function checkedSettings(
         `«${scope.category}» ya tiene grupos sorteados: no se puede quitar esa categoría o rama.`,
       );
     }
+    if (!kept && scope.knockout) {
+      throw new HttpError(
+        409,
+        `«${scope.category}» ya tiene la llave sorteada: no se puede quitar esa modalidad, categoría o rama.`,
+      );
+    }
   }
-  const homeless = tournament.players.find((player) => !competitionOfPlayer(next, player));
+  const homeless = tournament.players.find(
+    (player) => player.modalities.individual && !competitionOfPlayer(next, player),
+  );
   if (homeless) {
     throw new HttpError(
       409,
-      `${homeless.name} (${homeless.category ?? 'sin categoría'}, ${genderName(homeless)}) se quedaría sin competencia: elimínalo o cámbialo antes de quitar esa categoría o rama.`,
+      `${homeless.name} (${homeless.category ?? 'sin categoría'}, ${genderName(homeless)}) se quedaría sin competencia: elimínalo o cámbialo antes de quitar esa modalidad, categoría o rama.`,
     );
   }
-  const sport = text(update.sport, 'el deporte', true);
-  const format = text(update.format, 'el formato', true);
-  const modalities = names(update.modalities, 'modalidad');
+  const pairHomeless = tournament.pairs.find((pair) => !competitionOfPair(next, pair));
+  if (pairHomeless) {
+    throw new HttpError(
+      409,
+      `La pareja ${participantName(pairHomeless)} (${pairHomeless.modality}, ${pairHomeless.category}) se quedaría sin competencia: sepárala antes de quitar esa modalidad, categoría o rama.`,
+    );
+  }
   checkCatalog(sport, format, modalities, categories);
   return {
     name,
@@ -461,8 +487,11 @@ function movedStages(
   const from = previous.at(0);
   const to = next.at(0);
   if (previous.length !== 1 || next.length !== 1 || !from || !to || from === to) return moves;
-  for (const category of categories) {
-    moves.set(`${category} · ${from}`, `${category} · ${to}`);
+  // Individual and Dobles have divisions; Dobles mixtos is always "Mixto".
+  for (const modality of [INDIVIDUAL, 'Dobles'] as const) {
+    for (const category of categories) {
+      moves.set(competitionKey(modality, category, from), competitionKey(modality, category, to));
+    }
   }
   return moves;
 }
@@ -745,8 +774,11 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
       modalities: entry.modalities ?? { ...INDIVIDUAL_ONLY },
     });
   }
+  // Individual needs the player's division; doubles check it when the pair is formed.
   for (const player of added) {
-    const problem = divisionProblem(tournament.settings, player);
+    const problem = player.modalities.individual
+      ? divisionProblem(tournament.settings, player)
+      : null;
     if (problem) throw new HttpError(400, `${player.name}: ${problem}.`);
   }
   // Players added after the draw stay "sin grupo" until placed by hand or redrawn.
@@ -804,10 +836,24 @@ export function updatePlayer(
   const category =
     entry.category === undefined ? player.category : categoryFor(tournament, entry.category);
   const gender = entry.gender === undefined ? player.gender : entry.gender;
-  const problem = divisionProblem(tournament.settings, { category, gender });
+  const problem = player.modalities.individual
+    ? divisionProblem(tournament.settings, { category, gender })
+    : null;
   if (problem) throw new HttpError(400, `${player.name}: ${problem}.`);
   // The own category is swapped in the categories played (the older ones signed up for stay).
   const categories = withOwnCategory(player, category);
+  // Their pairs must still be valid with the new gender and category (and, once in the
+  // bracket, stay in the same competition); a pair's category may change with them.
+  const changed = { ...player, category, gender };
+  const pairCategories = pairsOf(tournament, player).map((pair) => ({
+    pair,
+    category: checkedPair(
+      tournament,
+      pair.modality,
+      pair.members.map((member) => (member === player ? changed : member)) as [Player, Player],
+      pair,
+    ),
+  }));
   // Categories and gender decide the competitions: they can only change while in no group.
   const keys = (candidate: Player) =>
     competitionsOfPlayer(tournament.settings, candidate)
@@ -847,6 +893,7 @@ export function updatePlayer(
     categories,
     gender,
   });
+  for (const { pair, category: pairCategory } of pairCategories) pair.category = pairCategory;
   shareDelegation(tournament.players, player);
   tournament.players = sortByRanking(tournament.players);
   return save(tournament);
@@ -854,7 +901,9 @@ export function updatePlayer(
 
 /**
  * Removes a registered player who isn't in any group (before the draw, or "sin grupo").
- * A player in a group must be taken out first: their group's matches would change.
+ * A player in a group must be taken out first: their group's matches would change. Their
+ * pairs are separated (the partner is left without a pair), unless a pair is already in the
+ * bracket: then the player must be replaced in it first.
  */
 export function removePlayer(tournamentId: string, playerId: string): TournamentView {
   const tournament = load(tournamentId);
@@ -866,6 +915,17 @@ export function removePlayer(tournamentId: string, playerId: string): Tournament
       `${player.name} está en el Grupo ${group.group} de ${group.key}: sácalo del grupo (Grupos → Editar) o vuelve a sortear antes de eliminarlo.`,
     );
   }
+  const pairs = pairsOf(tournament, player);
+  for (const pair of pairs) {
+    const drawn = drawnCompetitionOf(tournament, pair);
+    if (drawn !== null) {
+      throw new HttpError(
+        409,
+        `${player.name} juega ${pair.modality.toLowerCase()} con ${partnerOf(pair, player).name} y esa pareja ya está en la llave de ${drawn}: cámbialo por otro jugador en la pareja antes de eliminarlo.`,
+      );
+    }
+  }
+  tournament.pairs = tournament.pairs.filter((pair) => !pairs.includes(pair));
   tournament.players = tournament.players.filter((candidate) => candidate !== player);
   return save(tournament);
 }
@@ -883,6 +943,7 @@ export function removeAllPlayers(tournamentId: string): TournamentView {
     );
   }
   tournament.players = [];
+  tournament.pairs = [];
   tournament.stages = {};
   return save(tournament);
 }
@@ -904,7 +965,10 @@ export interface FileCategory {
 export interface ImportPreview {
   players: NewPlayer[];
   errors: string[];
-  /** Rows without an X in IND. */
+  /**
+   * Rows that play nothing of this tournament: no X in IND, and no DB/DX label of a modality
+   * it plays.
+   */
   skipped: number;
   /** Players of file categories marked "no importar". */
   skippedByCategory: number;
@@ -917,6 +981,21 @@ export interface ImportPreview {
   fileCategories: FileCategory[];
   /** League codes of the file that aren't valid codes (too long, spaces…). */
   badCodes: BadCode[];
+  /** Pairs of doubles and mixed doubles the labels (DB, DX) form. */
+  pairs: PairPreview[];
+  /**
+   * Labels that don't form a pair (alone, three or more, genders that can't play together…):
+   * they don't block the import, and those pairs can be made by hand.
+   */
+  pairNotices: string[];
+}
+
+/** A pair the import forms. */
+export interface PairPreview {
+  modality: PairModality;
+  category: string;
+  label: string;
+  names: [string, string];
 }
 
 /** The code the organizer writes for each invalid code of the file (missing = no code). */
@@ -932,12 +1011,31 @@ export interface BadCode {
   replacement: string | null;
 }
 
-/** A registered player signed up for more categories by an import. */
+/**
+ * A registered player that an import signs up for more: categories, individual, or a doubles
+ * or mixed doubles label they didn't have.
+ */
 export interface CategoryUpdate {
   playerId: string;
   name: string;
   /** Categories added (the tournament's, not had yet). */
   add: string[];
+  /** Now plays individual too. */
+  individual?: true;
+  /** Doubles label given (they had none). */
+  doubles?: string;
+  /** Mixed doubles label given (they had none). */
+  mixed?: string;
+}
+
+/** The changes of an update on a player's modalities. */
+function updatedModalities(player: Player, update: CategoryUpdate): PlayerModalities {
+  return {
+    ...player.modalities,
+    ...(update.individual ? { individual: true } : {}),
+    ...(update.doubles === undefined ? {} : { doubles: update.doubles }),
+    ...(update.mixed === undefined ? {} : { mixed: update.mixed }),
+  };
 }
 
 /**
@@ -990,6 +1088,11 @@ export function previewImport(
   const notices: string[] = [];
   let skippedByCategory = 0;
   let skippedExisting = 0;
+  // Rows that play only modalities the tournament doesn't have.
+  let skippedNothing = 0;
+  // Players with a label of a pair modality the tournament doesn't play, by modality.
+  const unplayedLabels = new Map<PairModality, number>();
+  const plays = (modality: PairModality) => tournament.settings.modalities.includes(modality);
   // Categories marked in the file that the tournament doesn't have.
   const ignoredCategories = new Set<string>();
   // Players marked with an X in a category younger than their own: nobody plays down.
@@ -1017,6 +1120,20 @@ export function previewImport(
       skippedByCategory++;
       continue;
     }
+    const modalities = player.modalities ?? { ...INDIVIDUAL_ONLY };
+    for (const modality of PAIR_MODALITIES) {
+      if (labelIn(modality, modalities) !== null && !plays(modality)) {
+        unplayedLabels.set(modality, (unplayedLabels.get(modality) ?? 0) + 1);
+      }
+    }
+    // Only doubles of a modality the tournament doesn't play: nothing to play here.
+    const playsHere =
+      modalities.individual ||
+      PAIR_MODALITIES.some((modality) => plays(modality) && labelIn(modality, modalities) !== null);
+    if (!playsHere) {
+      skippedNothing++;
+      continue;
+    }
     // The categories marked with an X: the tournament's are kept, the others ignored; so are
     // the ones younger than the player's own (one plays in their own category or an older one).
     const marked = (player.categories ?? []).filter((name) => {
@@ -1032,12 +1149,28 @@ export function previewImport(
     });
     const existing = registered.get(`${personKey(player.name)}|${target}`);
     if (existing) {
-      // Already registered: not added again, but newly marked categories are added to them.
+      // Already registered: not added again, but what the file newly gives them is added
+      // (categories marked, individual, a doubles or mixed label they didn't have).
       const has = categoriesOf(existing);
-      const added = marked.filter((name) => !has.includes(name));
-      if (added.length > 0) {
-        updates.push({ playerId: existing.id, name: existing.name, add: added });
-      } else skippedExisting++;
+      const update: CategoryUpdate = {
+        playerId: existing.id,
+        name: existing.name,
+        add: marked.filter((name) => !has.includes(name)),
+        ...(modalities.individual && !existing.modalities.individual ? { individual: true } : {}),
+        ...(modalities.doubles !== null && existing.modalities.doubles === null
+          ? { doubles: modalities.doubles }
+          : {}),
+        ...(modalities.mixed !== null && existing.modalities.mixed === null
+          ? { mixed: modalities.mixed }
+          : {}),
+      };
+      const changes =
+        update.add.length > 0 ||
+        update.individual !== undefined ||
+        update.doubles !== undefined ||
+        update.mixed !== undefined;
+      if (changes) updates.push(update);
+      else skippedExisting++;
       continue;
     }
     const code = codeFromFile(player.delegationCode ?? null, codeMap, badCodes);
@@ -1050,13 +1183,35 @@ export function previewImport(
     const conflict = delegationCodeConflict(delegations, player.delegation, code);
     if (conflict) errors.push(`${player.name}: ${conflict}.`);
     else delegations.push({ delegation: player.delegation, delegationCode: code });
-    const problem = divisionProblem(tournament.settings, {
-      category: target,
-      gender: player.gender ?? null,
-    });
+    // Individual needs the player's division (doubles tell it in pairNotices).
+    const problem = modalities.individual
+      ? divisionProblem(tournament.settings, { category: target, gender: player.gender ?? null })
+      : null;
     if (problem) errors.push(`${player.name}: ${problem}.`);
   }
   reportBadCodes([...badCodes.values()], errors, notices);
+  for (const [modality, count] of unplayedLabels) {
+    notices.unshift(
+      `${String(count)} ${count === 1 ? 'jugador tiene' : 'jugadores tienen'} pareja de ${modality.toLowerCase()} (columna ${modality === 'Dobles' ? 'DB' : 'DX'}), pero el torneo no tiene esa modalidad: esas parejas no se forman.`,
+    );
+  }
+  // The pairs the labels form: among the new players and the registered ones without a pair
+  // yet (with the labels this file gives them).
+  const formed = labelPairs(tournament, [
+    ...tournament.players.map((registered) => {
+      const update = updates.find((candidate) => candidate.playerId === registered.id);
+      return update
+        ? { ...registered, modalities: updatedModalities(registered, update) }
+        : registered;
+    }),
+    ...players.map((entry) => ({
+      name: entry.name,
+      delegation: entry.delegation,
+      gender: entry.gender ?? null,
+      category: entry.category ?? null,
+      modalities: entry.modalities ?? { ...INDIVIDUAL_ONLY },
+    })),
+  ]);
   if (playingDown.size > 0) {
     const count = playingDown.size;
     notices.unshift(
@@ -1071,7 +1226,7 @@ export function previewImport(
   return {
     players: withBibs(tournament.players, players, notices),
     errors,
-    skipped: read.skipped,
+    skipped: read.skipped + skippedNothing,
     skippedByCategory,
     skippedExisting,
     updates,
@@ -1082,6 +1237,13 @@ export function previewImport(
       count,
       replacement,
     })),
+    pairs: formed.pairs.map(({ modality, category, label, members: [a, b] }) => ({
+      modality,
+      category,
+      label,
+      names: [a.name, b.name],
+    })),
+    pairNotices: formed.warnings,
   };
 }
 
@@ -1190,9 +1352,264 @@ export function importPlayers(
   for (const update of updates) {
     const player = requirePlayer(tournament, update.playerId);
     player.categories = [...new Set([...categoriesOf(player), ...update.add])];
+    player.modalities = updatedModalities(player, update);
   }
   const added = players.length > 0 ? register(tournament, players) : [];
+  // The pairs the labels form, as the preview showed them.
+  addLabelPairs(tournament);
   return { view: save(tournament), added };
+}
+
+/* ---------- Pairs (doubles, mixed doubles) ---------- */
+
+/** What forming pairs needs of a player (one being imported has no id yet). */
+type PairSource = Pick<Player, 'name' | 'delegation' | 'gender' | 'category' | 'modalities'> & {
+  id?: string;
+};
+
+/** A player's label for a pair modality: DB for doubles, DX for mixed doubles. */
+function labelIn(modality: PairModality, modalities: PlayerModalities): string | null {
+  return modality === 'Dobles' ? modalities.doubles : modalities.mixed;
+}
+
+/**
+ * The division a pair plays in: Dobles mixtos, always "Mixto"; Dobles, the players' gender's
+ * (or "Mixto", if that's the tournament's). Null when the tournament doesn't have it.
+ */
+function pairDivision(
+  settings: TournamentSettings,
+  modality: PairModality,
+  gender: Gender | null,
+): Division | null {
+  if (modality === 'Dobles mixtos' || settings.divisions.includes('Mixto')) return 'Mixto';
+  if (gender === null) return null;
+  const division = gender === 'F' ? 'Femenino' : 'Masculino';
+  return settings.divisions.includes(division) ? division : null;
+}
+
+/**
+ * The pairs that the labels (DB, DX) form, in each pair modality the tournament plays, among
+ * the players not in a pair of it yet (domain/pairs.ts); and why other labels form none.
+ */
+function labelPairs<P extends PairSource>(
+  tournament: Tournament,
+  players: P[],
+): { pairs: (LabeledPair<P> & { modality: PairModality })[]; warnings: string[] } {
+  const { settings } = tournament;
+  const pairs: (LabeledPair<P> & { modality: PairModality })[] = [];
+  const warnings: string[] = [];
+  for (const modality of PAIR_MODALITIES) {
+    if (!settings.modalities.includes(modality)) continue;
+    const paired = new Set(
+      tournament.pairs
+        .filter((pair) => pair.modality === modality)
+        .flatMap((pair) => pair.members.map((member) => member.id)),
+    );
+    const labeled = players.flatMap((player) => {
+      const label = labelIn(modality, player.modalities);
+      const category = player.category;
+      if (label === null || category === null) return [];
+      if (player.id !== undefined && paired.has(player.id)) return [];
+      const { name, delegation, gender } = player;
+      return [{ item: player, name, delegation, gender, category, label }];
+    });
+    const formed = pairsFromLabels(modality, labeled);
+    warnings.push(...formed.warnings);
+    for (const pair of formed.pairs) {
+      const [first] = pair.members;
+      if (pairDivision(settings, modality, first.gender) === null) {
+        warnings.push(
+          `${pair.label} de ${first.delegation} (${pair.category}): el torneo no tiene la rama ${first.gender === 'F' ? 'femenina' : 'masculina'}; no se forma la pareja.`,
+        );
+        continue;
+      }
+      pairs.push({ ...pair, modality });
+    }
+  }
+  return { pairs, warnings };
+}
+
+/** Adds the pairs the registered players' labels form. Returns how many and the warnings. */
+function addLabelPairs(tournament: Tournament): { formed: number; warnings: string[] } {
+  const { pairs, warnings } = labelPairs(tournament, tournament.players);
+  for (const { modality, category, label, members } of pairs) {
+    tournament.pairs.push({ id: crypto.randomUUID(), modality, category, label, members });
+  }
+  return { formed: pairs.length, warnings };
+}
+
+/** The pairs a player is in (one of doubles and one of mixed doubles, at most). */
+function pairsOf(tournament: Tournament, player: Player): Pair[] {
+  return tournament.pairs.filter((pair) => pair.members.includes(player));
+}
+
+function partnerOf(pair: Pair, player: Player): Player {
+  return pair.members[0] === player ? pair.members[1] : pair.members[0];
+}
+
+/** The competition whose bracket already has the pair (it was drawn), or null. */
+function drawnCompetitionOf(tournament: Tournament, pair: Pair): string | null {
+  const competition = competitionOfPair(tournament.settings, pair);
+  return competition && tournament.stages[competition.key]?.knockout ? competition.key : null;
+}
+
+/**
+ * The category two players play in as a pair: the older of their own ones (a younger player
+ * may play up, never down).
+ */
+function olderCategory(tournament: Tournament, a: Player, b: Player): string {
+  const age = categoryAge(tournament.settings.sport);
+  const categoryOf = (player: Player) => {
+    if (player.category === null) {
+      throw new HttpError(
+        400,
+        `${player.name} no tiene categoría: elígela antes de formar la pareja.`,
+      );
+    }
+    return player.category;
+  };
+  const first = categoryOf(a);
+  const second = categoryOf(b);
+  return age(second) > age(first) ? second : first;
+}
+
+/**
+ * Checks two players as a pair of the modality and returns the category it plays (the older
+ * of their own ones). They must be two, able to play together (genders), in no other pair of
+ * the modality, and the pair must have a competition in the tournament. `pair`: the pair being
+ * changed; once it is in the bracket, it must stay in the same competition.
+ */
+function checkedPair(
+  tournament: Tournament,
+  modality: PairModality,
+  members: [Player, Player],
+  pair?: Pair,
+): string {
+  const [a, b] = members;
+  if (a.id === b.id) throw new HttpError(400, 'Elige dos jugadores distintos para la pareja.');
+  const problem = pairGenderProblem(modality, a, b);
+  if (problem) throw new HttpError(400, `${capitalize(problem)}.`);
+  for (const member of members) {
+    const other = tournament.pairs.find(
+      (candidate) =>
+        candidate !== pair &&
+        candidate.modality === modality &&
+        candidate.members.some((player) => player.id === member.id),
+    );
+    if (other) {
+      const partner = other.members.find((player) => player.id !== member.id);
+      throw new HttpError(
+        409,
+        `${member.name} ya juega ${modality.toLowerCase()} con ${partner?.name ?? 'otro jugador'}: sepáralos primero.`,
+      );
+    }
+  }
+  const category = olderCategory(tournament, a, b);
+  const division = pairDivision(tournament.settings, modality, a.gender);
+  if (division === null) {
+    throw new HttpError(
+      400,
+      `El torneo no tiene la rama ${a.gender === 'F' ? 'femenina' : 'masculina'}: esa pareja no tendría dónde jugar.`,
+    );
+  }
+  const drawn = pair ? drawnCompetitionOf(tournament, pair) : null;
+  const key = competitionKey(modality, category, division);
+  if (drawn !== null && drawn !== key) {
+    throw new HttpError(
+      409,
+      `La pareja ya está en la llave de ${drawn}: con ese cambio jugaría ${key}.`,
+    );
+  }
+  return category;
+}
+
+function requirePair(tournament: Tournament, pairId: string): Pair {
+  const pair = tournament.pairs.find((candidate) => candidate.id === pairId);
+  if (!pair) throw new HttpError(404, 'Pareja no encontrada.');
+  return pair;
+}
+
+function requireMembers(tournament: Tournament, playerIds: string[]): [Player, Player] {
+  const a = playerIds.at(0);
+  const b = playerIds.at(1);
+  if (playerIds.length !== 2 || a === undefined || b === undefined) {
+    throw new HttpError(400, 'Una pareja son dos jugadores.');
+  }
+  return [requirePlayer(tournament, a), requirePlayer(tournament, b)];
+}
+
+/**
+ * Forms a pair by hand (two delegations, two categories: it plays the older one). A pair formed
+ * after its bracket was drawn waits outside it until the bracket is drawn again.
+ */
+export function addPair(
+  tournamentId: string,
+  modality: string,
+  playerIds: string[],
+): { view: TournamentView; added: Pair } {
+  const tournament = load(tournamentId);
+  const played = PAIR_MODALITIES.find((name) => name === modality);
+  if (!played || !tournament.settings.modalities.includes(played)) {
+    throw new HttpError(400, `El torneo no tiene la modalidad «${modality}».`);
+  }
+  const members = requireMembers(tournament, playerIds);
+  const category = checkedPair(tournament, played, members);
+  const added: Pair = {
+    id: crypto.randomUUID(),
+    modality: played,
+    category,
+    label: null,
+    members,
+  };
+  tournament.pairs.push(added);
+  return { view: save(tournament), added };
+}
+
+/**
+ * Changes the players of a pair. Once it is in the bracket this is the only change allowed (a
+ * replacement: the pair keeps its place, and the change is kept in the audit trail), and it
+ * must stay in the same competition.
+ */
+export function updatePair(
+  tournamentId: string,
+  pairId: string,
+  playerIds: string[],
+): TournamentView {
+  const tournament = load(tournamentId);
+  const pair = requirePair(tournament, pairId);
+  const members = requireMembers(tournament, playerIds);
+  pair.category = checkedPair(tournament, pair.modality, members, pair);
+  pair.members = members;
+  return save(tournament);
+}
+
+/** Separates a pair (its players stay registered, without a pair). Not once in the bracket. */
+export function removePair(tournamentId: string, pairId: string): TournamentView {
+  const tournament = load(tournamentId);
+  const pair = requirePair(tournament, pairId);
+  const drawn = drawnCompetitionOf(tournament, pair);
+  if (drawn !== null) {
+    throw new HttpError(
+      409,
+      `La pareja ${participantName(pair)} ya está en la llave de ${drawn}: no se puede separar (sí cambiar a uno de sus jugadores).`,
+    );
+  }
+  tournament.pairs = tournament.pairs.filter((candidate) => candidate !== pair);
+  return save(tournament);
+}
+
+/**
+ * Forms the pairs the registered players' labels (DB, DX) give, among those without a pair
+ * (e.g. after adding Dobles to a tournament whose list was already imported).
+ */
+export function formLabelPairs(tournamentId: string): {
+  view: TournamentView;
+  formed: number;
+  warnings: string[];
+} {
+  const tournament = load(tournamentId);
+  const { formed, warnings } = addLabelPairs(tournament);
+  return { view: save(tournament), formed, warnings };
 }
 /* ---------- Group stage ---------- */
 

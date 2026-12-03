@@ -38,6 +38,12 @@ tournamentsRouter.delete(`${base}/participantes`, owner, controller.removeAllPla
 tournamentsRouter.put(`${base}/participantes/:playerId`, owner, controller.updatePlayer);
 tournamentsRouter.delete(`${base}/participantes/:playerId`, owner, controller.removePlayer);
 
+// Pairs of doubles and mixed doubles
+tournamentsRouter.post(`${base}/parejas`, owner, controller.addPair);
+tournamentsRouter.post(`${base}/parejas/desde-etiquetas`, owner, controller.formLabelPairs);
+tournamentsRouter.put(`${base}/parejas/:pairId`, owner, controller.updatePair);
+tournamentsRouter.delete(`${base}/parejas/:pairId`, owner, controller.removePair);
+
 // Group stage
 tournamentsRouter.get(`${stage}/grupos/vista-previa`, owner, controller.previewGroupDraw);
 tournamentsRouter.post(`${stage}/grupos/sorteo`, owner, controller.drawGroups);

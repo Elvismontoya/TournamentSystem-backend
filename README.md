@@ -39,6 +39,12 @@ Individual plays groups, then the bracket (its positions are group qualifiers). 
 mixed doubles have no groups: their pairs go straight into the bracket, and a match side is a
 player (`lado_1`, `lado_2`) or a pair (`pareja_1`, `pareja_2`).
 
+Pairs come from the federation's list: DB (doubles, "DM1"/"DF1") and DX (mixed, "DX1") label
+the partners, and two players of the same delegation, category and label are a pair
+(`src/domain/pairs.ts`); what doesn't fit is reported, not blocking. Other pairs (two
+delegations or two categories) are made by hand and play the older category. Once a pair is
+in its bracket, only a player can be replaced (kept in `eventos`).
+
 Each request is one transaction (`src/db/context.ts`): the tournament in the URL is read from
 its tables (locked when the request changes it), the services apply the rules of `domain/` to
 it, and before the answer goes out only the rows that changed are written
@@ -74,6 +80,10 @@ the `GET`), with everything already computed.
 | GET    | `/`                                                       | —                                         |
 | POST   | `/participantes`                                          | `{ name, delegation?, ranking?, bib? }`   |
 | POST   | `/participantes/importar`                                 | `{ text, dryRun? }` (`dryRun`: read only) |
+| POST   | `/parejas`                                                | `{ modality, playerIds: [a, b] }`         |
+| POST   | `/parejas/desde-etiquetas`                                | —                                         |
+| PUT    | `/parejas/:pairId`                                        | `{ playerIds: [a, b] }`                   |
+| DELETE | `/parejas/:pairId`                                        | —                                         |
 | GET    | `/grupos/vista-previa?tamano=4`                           | —                                         |
 | POST   | `/grupos/sorteo`                                          | `{ groupSize }`                           |
 | PUT    | `/grupos/:groupIndex/jugadores`                           | `{ playerIds }`                           |

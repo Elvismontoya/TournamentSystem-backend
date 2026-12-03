@@ -267,11 +267,11 @@ export function isDirectKnockout(competition: Pick<Competition, 'modality'>): bo
 }
 
 /**
- * A player plays in an Individual competition: one of their categories (own or signed up
- * for), and the same gender unless it is mixed.
+ * A player plays in an Individual competition: they play individual (not only doubles), one of
+ * their categories (own or signed up for), and the same gender unless it is mixed.
  */
 export function playsIn(player: Player, competition: Competition): boolean {
-  if (competition.modality !== INDIVIDUAL) return false;
+  if (competition.modality !== INDIVIDUAL || !player.modalities.individual) return false;
   if (!categoriesOf(player).includes(competition.category)) return false;
   if (competition.division === 'Mixto') return true;
   return player.gender === (competition.division === 'Femenino' ? 'F' : 'M');
@@ -288,6 +288,14 @@ export function pairPlaysIn(pair: Pair, competition: Competition): boolean {
   if (competition.division === 'Mixto') return true;
   const gender = competition.division === 'Femenino' ? 'F' : 'M';
   return pair.members.every((member) => member.gender === gender);
+}
+
+/** The competition a pair plays in, or undefined if none fits (its division isn't played). */
+export function competitionOfPair(
+  settings: TournamentSettings,
+  pair: Pair,
+): Competition | undefined {
+  return competitionsOf(settings).find((competition) => pairPlaysIn(pair, competition));
 }
 
 /** The competition a player plays in, or undefined if none fits (e.g. no gender given). */

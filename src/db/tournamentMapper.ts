@@ -1113,6 +1113,21 @@ export async function saveTournamentRows(
       }
     }
   }
+  // A player replaced in a pair (the pair keeps its place in the bracket).
+  for (const [key, now] of after.rows.pareja_integrantes) {
+    const was = before.rows.pareja_integrantes.get(key);
+    if (was && was.inscripcion_id !== now.inscripcion_id) {
+      events.push(
+        event(
+          'pareja',
+          String(now.pareja_id),
+          'integrante',
+          { posicion: was.posicion, inscripcion_id: was.inscripcion_id },
+          { posicion: now.posicion, inscripcion_id: now.inscripcion_id },
+        ),
+      );
+    }
+  }
   await audit(sql, events);
   loaded.snapshot = after;
 }

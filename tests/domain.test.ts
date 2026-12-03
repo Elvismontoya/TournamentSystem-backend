@@ -30,6 +30,7 @@ import {
   type KnockoutDraw,
 } from '../src/domain/knockout.ts';
 import { DEFAULT_RULES } from '../src/domain/groupStage.ts';
+import { pairGenderProblem, pairsFromLabels, type LabeledPlayer } from '../src/domain/pairs.ts';
 import { categoryName, readPlayerRows, textToRows } from '../src/domain/playerImport.ts';
 import {
   delegationCodeConflict,
@@ -729,6 +730,50 @@ describe('parejas', () => {
     // A player against a pair: also through either of its players.
     assert.equal(sameDelegation(of('JERICÓ', 7, null), mixed), true);
   });
+
+  it('dobles: dos del mismo género; mixtos: un hombre y una mujer', () => {
+    const man = { name: 'Juan', gender: 'M' as const };
+    const woman = { name: 'Eva', gender: 'F' as const };
+    assert.equal(pairGenderProblem('Dobles', man, { ...man, name: 'Luis' }), null);
+    assert.match(pairGenderProblem('Dobles', man, woman) ?? '', /dos hombres o dos mujeres/);
+    assert.equal(pairGenderProblem('Dobles mixtos', man, woman), null);
+    assert.match(pairGenderProblem('Dobles mixtos', woman, woman) ?? '', /un hombre y una mujer/);
+    assert.match(pairGenderProblem('Dobles', man, { name: 'Sin', gender: null }) ?? '', /Sin/);
+  });
+
+  it('las etiquetas forman parejas por delegación, categoría y etiqueta', () => {
+    const entry = (
+      name: string,
+      delegation: string,
+      category: string,
+      label: string,
+      gender: 'F' | 'M' = 'M',
+    ): LabeledPlayer<string> => ({ item: name, name, delegation, gender, category, label });
+    const { pairs, warnings } = pairsFromLabels('Dobles', [
+      entry('A', 'JERICÓ', 'Sub 13', 'DM1'),
+      entry('B', 'Jericó', 'Sub 13', 'DM1'), // same delegation, written another way
+      entry('C', 'JERICÓ', 'Sub 13', 'DM2'), // alone in Sub 13…
+      entry('D', 'JERICÓ', 'Sub 15', 'DM2'), // …and its label alone in Sub 15
+      entry('E', 'AMAGÁ', 'Sub 13', 'DM1'),
+      entry('F', 'AMAGÁ', 'Sub 13', 'DM1'),
+      entry('G', 'AMAGÁ', 'Sub 13', 'DM1'), // three with one label
+      entry('H', 'VENECIA', 'Sub 13', 'DM1'),
+      entry('I', 'VENECIA', 'Sub 13', 'DM1', 'F'), // a man and a woman
+      entry('J', 'URRAO', 'Sub 13', 'DF1'),
+      entry('K', 'URRAO', 'Sub 13', 'DF1'), // two men with a women's label
+    ]);
+    assert.deepEqual(pairs, [
+      { category: 'Sub 13', label: 'DM1', members: ['A', 'B'] },
+      { category: 'Sub 13', label: 'DF1', members: ['J', 'K'] },
+    ]);
+    assert.deepEqual(warnings, [
+      'DM2 de JERICÓ (Sub 13): C no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en Sub 15 (D): si juegan juntos, arma la pareja a mano.',
+      'DM2 de JERICÓ (Sub 15): D no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en Sub 13 (C): si juegan juntos, arma la pareja a mano.',
+      'DM1 de AMAGÁ (Sub 13): 3 jugadores con la misma etiqueta (E, F, G); arma las parejas a mano.',
+      'DM1 de VENECIA (Sub 13): en dobles juegan dos hombres o dos mujeres (un hombre y una mujer juegan dobles mixtos); no se forma la pareja.',
+      'DF1 de URRAO (Sub 13): la etiqueta es de dobles femenino, pero J y K son hombres; se forma la pareja igual.',
+    ]);
+  });
 });
 
 describe('inscripción', () => {
@@ -761,7 +806,7 @@ describe('inscripción', () => {
     assert.deepEqual(errors, ['Fila 4: el ranking «abc» no es un número.']);
   });
 
-  describe('planilla de la federación (solo individual por ahora)', () => {
+  describe('planilla de la federación', () => {
     // Same columns as the federation's spreadsheet (title row above the headers).
     const rows = [
       ['INSCRIPCIONES'],
@@ -833,7 +878,7 @@ describe('inscripción', () => {
         'DX1',
         'JUVENIL',
       ],
-      // Doubles only (no X in IND): skipped for now, not an error.
+      // Mixed doubles only (no X in IND): read, without individual.
       [
         '42',
         '',
@@ -852,9 +897,11 @@ describe('inscripción', () => {
         'SUB19',
       ],
       ['9', '', 'Santiago Tirado', 'AMAGÁ', 'AMAGÁ', 'X', '', '', '', '', '', 'X', '', '', 'SUB19'],
+      // Neither individual nor doubles (a team only): skipped, not an error.
+      ['10', '', 'Luis Mesa', 'AMAGÁ', 'AMAGÁ', 'M', '', '', '201', '', '', '', '', '', 'SUB19'],
     ];
 
-    it('lee por encabezado solo a los de individual; los demás se omiten', () => {
+    it('lee por encabezado individual, dobles (DB) y mixtos (DX); el resto se omite', () => {
       const { players, errors, skipped } = readPlayerRows(rows);
       assert.equal(skipped, 1);
       assert.deepEqual(errors, ['Fila 7: el género «X» debe ser F o M.']);
@@ -865,20 +912,32 @@ describe('inscripción', () => {
           [3, 'Ana Sofia Montoya', 'JARDÍN', 'F'],
           // Empty league: the code is used.
           [8, 'Martín Puerta', 'AMAGÁ', 'M'],
+          [42, 'Daniela Uribe', 'AMAGÁ', 'F'],
         ],
       );
       // CÓDIGO is the delegation code (uppercase).
       assert.deepEqual(
         players.map((entry) => entry.delegationCode),
-        ['AMAGÁ', 'JARDÍN', 'AMAGÁ'],
+        ['AMAGÁ', 'JARDÍN', 'AMAGÁ', 'AMAGÁ'],
       );
-      // RK_POINTS is the ranking; DB/DX/TEAM are ignored.
+      // RK_POINTS is the ranking; DB and DX are the pair labels (TEAM is ignored).
       assert.equal(players[0]?.ranking, 1500);
-      assert.deepEqual(players[2]?.modalities, INDIVIDUAL_ONLY);
+      assert.deepEqual(players[2]?.modalities, {
+        individual: true,
+        doubles: 'DM1',
+        mixed: 'DX1',
+        team: null,
+      });
+      assert.deepEqual(players[3]?.modalities, {
+        individual: false,
+        doubles: null,
+        mixed: 'DX1',
+        team: null,
+      });
       // JUVENIL in CATEG is Sub 15 (PREJUVENIL, Sub 13).
       assert.deepEqual(
         players.map((entry) => entry.category),
-        ['Sub 19', 'Sub 15', 'Sub 15'],
+        ['Sub 19', 'Sub 15', 'Sub 15', 'Sub 19'],
       );
     });
     it('un código de liga es de una sola liga, y una liga tiene un solo código', () => {

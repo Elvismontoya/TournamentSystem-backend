@@ -3,13 +3,24 @@
 // LIGA, CODIGO, GENERO, TEAM, IND, DB, DX, CATEG, RANKING…), in any order. CATEG is the
 // player's own category (JUVENIL = Sub 15, PREJUVENIL = Sub 13); an X under SUB 11, SUB 13,
 // SUB 15, Sub 19, Sub 21 or Libre signs them up for that category too. A list without
-// a header row is read as "name, delegation, ranking". For now only the individual event is
-// imported: rows without an X in IND are skipped, and DB/DX/TEAM are ignored. Pure functions.
+// a header row is read as "name, delegation, ranking". DB and DX hold the player's doubles and
+// mixed doubles label ("DM1", "DX2": see domain/pairs.ts); a row without an X in IND and
+// without DB/DX plays nothing and is skipped. TEAM is ignored for now. Pure functions.
 
-import { delegationCodeOf, INDIVIDUAL_ONLY, type Gender, type NewPlayer } from './players.ts';
+import { pairLabelOf } from './pairs.ts';
+import { delegationCodeOf, type Gender, type NewPlayer } from './players.ts';
 
 type Column =
-  'bib' | 'name' | 'delegation' | 'code' | 'gender' | 'individual' | 'category' | 'ranking';
+  | 'bib'
+  | 'name'
+  | 'delegation'
+  | 'code'
+  | 'gender'
+  | 'individual'
+  | 'doubles'
+  | 'mixed'
+  | 'category'
+  | 'ranking';
 
 /** Header texts (lowercase, without accents, spaces or symbols) for each column. */
 const HEADERS: Record<Column, string[]> = {
@@ -19,6 +30,8 @@ const HEADERS: Record<Column, string[]> = {
   code: ['codigo', 'cod', 'code'],
   gender: ['genero', 'sexo', 'rama', 'gender'],
   individual: ['ind', 'individual', 'sencillos', 'singles'],
+  doubles: ['db', 'dobles', 'doubles'],
+  mixed: ['dx', 'mixtos', 'doblesmixtos', 'mixed'],
   category: ['categ', 'categoria', 'cat', 'category'],
   ranking: ['rkpoints', 'rkpuntos', 'ranking', 'rank', 'puntos', 'puntosranking'],
 };
@@ -80,19 +93,20 @@ function genderOf(text: string): Gender | null | 'invalid' {
 const marked = (text: string) => text.trim() !== '';
 
 export interface PlayerRowsResult {
-  /** Players of the individual event. */
+  /** Players of individual, doubles or mixed doubles (their `modalities` say which). */
   players: NewPlayer[];
   /** One message per row that can't be read ("Fila 4: …", as numbered in the sheet). */
   errors: string[];
-  /** Rows without an X in IND (other modalities only): not imported for now. */
+  /** Rows without an X in IND nor a DB/DX label (teams only): not imported for now. */
   skipped: number;
 }
 
 /**
  * Reads the rows of the first sheet. The header row is the first one with a "NOMBRE" column
  * (it can be below a title); without one, columns are name, delegation, ranking.
- * Only the individual event is imported for now: with an IND column, rows without an X there
- * are skipped; DB, DX and TEAM are ignored. Row numbers in messages are the sheet's.
+ * With an IND column, only rows with an X there play individual; DB and DX give the doubles
+ * and mixed doubles labels. A row with none of them is skipped; TEAM is ignored. Row numbers
+ * in messages are the sheet's.
  */
 export function readPlayerRows(rows: string[][]): PlayerRowsResult {
   const headerIndex = rows.findIndex((row) => row.some((cell) => columnOf(cell) === 'name'));
@@ -127,7 +141,10 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
       return at === undefined ? '' : (row[at] ?? '').trim();
     };
     if (row.every((value) => value.trim() === '')) return;
-    if (hasIndividual && !marked(cell('individual'))) {
+    const individual = !hasIndividual || marked(cell('individual'));
+    const doubles = pairLabelOf(cell('doubles'));
+    const mixed = pairLabelOf(cell('mixed'));
+    if (!individual && doubles === null && mixed === null) {
       skipped++;
       return;
     }
@@ -181,7 +198,7 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
       ...(signedUp.length === 0
         ? {}
         : { categories: [...new Set([...(category === null ? [] : [category]), ...signedUp])] }),
-      modalities: { ...INDIVIDUAL_ONLY },
+      modalities: { individual, doubles, mixed, team: null },
     });
   });
   return { players, errors, skipped };

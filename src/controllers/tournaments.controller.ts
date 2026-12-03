@@ -145,6 +145,39 @@ export const removePlayer: RequestHandler = (request, response) => {
   response.json(service.removePlayer(id(request), playerId(request)));
 };
 
+const pairId = (request: Request) => textParam(request, 'pairId');
+
+/** A pair made by hand: { modality: "Dobles" | "Dobles mixtos", playerIds: [a, b] }. */
+export const addPair: RequestHandler = (request, response) => {
+  const data = body(request);
+  response
+    .status(201)
+    .json(
+      service.addPair(
+        id(request),
+        str(data.modality, 'modality'),
+        strList(data.playerIds, 'playerIds'),
+      ),
+    );
+};
+
+/** Changes a pair's players: { playerIds: [a, b] } (a replacement, once in the bracket). */
+export const updatePair: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    service.updatePair(id(request), pairId(request), strList(data.playerIds, 'playerIds')),
+  );
+};
+
+export const removePair: RequestHandler = (request, response) => {
+  response.json(service.removePair(id(request), pairId(request)));
+};
+
+/** Forms the pairs the registered players' DB/DX labels give (those without a pair yet). */
+export const formLabelPairs: RequestHandler = (request, response) => {
+  response.json(service.formLabelPairs(id(request)));
+};
+
 /** Rows of the spreadsheet: a list of rows, each a list of cell texts. */
 function rowsOf(value: unknown): string[][] {
   if (
