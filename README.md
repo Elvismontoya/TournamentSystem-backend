@@ -80,23 +80,28 @@ on every request.
 Base: `/api/torneos/:tournamentId`. Every change returns the updated tournament (the same as
 the `GET`), with everything already computed.
 
-| Method | Route                                                     | Body                                      |
-| ------ | --------------------------------------------------------- | ----------------------------------------- |
-| GET    | `/`                                                       | —                                         |
-| POST   | `/participantes`                                          | `{ name, delegation?, ranking?, bib? }`   |
-| POST   | `/participantes/importar`                                 | `{ text, dryRun? }` (`dryRun`: read only) |
-| POST   | `/parejas`                                                | `{ modality, playerIds: [a, b] }`         |
-| POST   | `/parejas/desde-etiquetas`                                | —                                         |
-| PUT    | `/parejas/:pairId`                                        | `{ playerIds: [a, b] }`                   |
-| DELETE | `/parejas/:pairId`                                        | —                                         |
-| GET    | `/grupos/vista-previa?tamano=4`                           | —                                         |
-| POST   | `/grupos/sorteo`                                          | `{ groupSize }`                           |
-| PUT    | `/grupos/:groupIndex/jugadores`                           | `{ playerIds }`                           |
-| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/sets/:setIndex` | `{ side: 0 \| 1, value }`                 |
-| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/wo`             | `{ absent: 0 \| 1 \| null }`              |
-| POST   | `/llaves/sorteo`                                          | —                                         |
-| DELETE | `/llaves/sorteo`                                          | — (only without results)                  |
-| PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                |
+| Method | Route                                                     | Body                                         |
+| ------ | --------------------------------------------------------- | -------------------------------------------- |
+| GET    | `/`                                                       | —                                            |
+| POST   | `/participantes`                                          | `{ name, delegation?, ranking?, bib? }`      |
+| POST   | `/participantes/importar`                                 | `{ text, dryRun? }` (`dryRun`: read only)    |
+| POST   | `/parejas`                                                | `{ modality, playerIds: [a, b], category? }` |
+| POST   | `/parejas/desde-etiquetas`                                | —                                            |
+| PUT    | `/parejas/:pairId`                                        | `{ playerIds: [a, b], category? }`           |
+| DELETE | `/parejas/:pairId`                                        | —                                            |
+| GET    | `/grupos/vista-previa?tamano=4`                           | —                                            |
+| POST   | `/grupos/sorteo`                                          | `{ groupSize }`                              |
+| PUT    | `/grupos/:groupIndex/jugadores`                           | `{ playerIds }`                              |
+| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/sets/:setIndex` | `{ side: 0 \| 1, value }`                    |
+| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/wo`             | `{ absent: 0 \| 1 \| null }`                 |
+| POST   | `/llaves/sorteo`                                          | —                                            |
+| DELETE | `/llaves/sorteo`                                          | — (only without results)                     |
+| PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                   |
+
+A pair's `category` is chosen by hand: any of the tournament's, never younger than the older
+player's own one. Without it, a new pair plays that older category, and a changed pair keeps
+its own (raised if a new player is older). Pairs formed from the DB/DX labels play their
+players' category.
 
 Plus `GET /api/health`: `{ status: 'ok', database: 'ok' }` once the database answers a query,
 503 if it doesn't within 5 s (for the host's health check). Errors answer `{ error, details? }`

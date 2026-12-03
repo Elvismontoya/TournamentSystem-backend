@@ -147,7 +147,10 @@ export const removePlayer: RequestHandler = (request, response) => {
 
 const pairId = (request: Request) => textParam(request, 'pairId');
 
-/** A pair made by hand: { modality: "Dobles" | "Dobles mixtos", playerIds: [a, b] }. */
+/**
+ * A pair made by hand: { modality: "Dobles" | "Dobles mixtos", playerIds: [a, b], category? }
+ * (without category: the older of the two players' own ones).
+ */
 export const addPair: RequestHandler = (request, response) => {
   const data = body(request);
   response
@@ -157,15 +160,31 @@ export const addPair: RequestHandler = (request, response) => {
         id(request),
         str(data.modality, 'modality'),
         strList(data.playerIds, 'playerIds'),
+        pairCategory(data),
       ),
     );
 };
 
-/** Changes a pair's players: { playerIds: [a, b] } (a replacement, once in the bracket). */
+/** The category chosen for a pair ({ category }), or undefined to keep / work it out. */
+function pairCategory(data: Record<string, unknown>): string | undefined {
+  return data.category === undefined || data.category === null
+    ? undefined
+    : str(data.category, 'category');
+}
+
+/**
+ * Changes a pair's players and/or category: { playerIds: [a, b], category? } (a replacement,
+ * once in the bracket).
+ */
 export const updatePair: RequestHandler = (request, response) => {
   const data = body(request);
   response.json(
-    service.updatePair(id(request), pairId(request), strList(data.playerIds, 'playerIds')),
+    service.updatePair(
+      id(request),
+      pairId(request),
+      strList(data.playerIds, 'playerIds'),
+      pairCategory(data),
+    ),
   );
 };
 

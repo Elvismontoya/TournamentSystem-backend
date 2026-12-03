@@ -138,7 +138,7 @@ describe('Parejas de dobles y mixtos', () => {
     assert.deepEqual(again.data.pairs, []);
   });
 
-  it('a mano: dos categorías juegan la mayor; cada uno en una sola pareja por modalidad', async () => {
+  it('a mano: por defecto la categoría mayor, o la elegida; una sola pareja por modalidad', async () => {
     const dani = playerNamed(view, 'Dani').id;
     const elias = playerNamed(view, 'Elías').id;
     const ana = playerNamed(view, 'Ana').id;
@@ -152,6 +152,31 @@ describe('Parejas de dobles y mixtos', () => {
     assert.equal(added.label, null);
     view = created.data.view as ViewData;
     assert.equal(registered(view, 'Dobles · Sub 15 · Masculino'), 1);
+
+    // The category can be chosen by hand: an older one, never a younger one.
+    const bea = playerNamed(view, 'Bea').id;
+    const down = await request('POST', url, {
+      modality: 'Dobles mixtos',
+      playerIds: [bea, elias],
+      category: 'Sub 13',
+    });
+    assert.equal(down.status, 400);
+    assert.match(String(down.data.error), /Elías es Sub 15: la pareja no puede jugar Sub 13/);
+    const outside = await request('POST', url, {
+      modality: 'Dobles mixtos',
+      playerIds: [bea, dani],
+      category: 'Mayores',
+    });
+    assert.equal(outside.status, 400);
+    const up = await request('POST', url, {
+      modality: 'Dobles mixtos',
+      playerIds: [bea, dani],
+      category: 'Sub 15',
+    });
+    assert.equal(up.status, 201);
+    assert.equal((up.data.added as PairData).category, 'Sub 15');
+    view = up.data.view as ViewData;
+    assert.equal(registered(view, 'Mixtos · Sub 15'), 1);
 
     // Already in a doubles pair.
     const twice = await request('POST', url, { modality: 'Dobles', playerIds: [dani, carlos] });
@@ -175,7 +200,7 @@ describe('Parejas de dobles y mixtos', () => {
     );
   });
 
-  it('cambiar un integrante recalcula la categoría y queda en la auditoría', async () => {
+  it('cambiar un integrante mantiene la categoría (se cambia a mano) y queda en la auditoría', async () => {
     const pair = view.pairs.find((candidate) => names(candidate) === 'Dani / Elías');
     assert.ok(pair);
     const carlos = playerNamed(view, 'Carlos').id;
@@ -187,8 +212,15 @@ describe('Parejas de dobles y mixtos', () => {
     view = changed.data as unknown as ViewData;
     const now = view.pairs.find((candidate) => candidate.id === pair.id);
     assert.equal(now && names(now), 'Carlos / Dani');
-    // Both are Sub 13 now.
-    assert.equal(now?.category, 'Sub 13');
+    // Both are Sub 13 now, but the pair keeps playing Sub 15 until it is changed by hand.
+    assert.equal(now?.category, 'Sub 15');
+    const moved = await request('PUT', `${id}/parejas/${pair.id}`, {
+      playerIds: [carlos, dani],
+      category: 'Sub 13',
+    });
+    assert.equal(moved.status, 200);
+    view = moved.data as unknown as ViewData;
+    assert.equal(view.pairs.find((candidate) => candidate.id === pair.id)?.category, 'Sub 13');
     assert.ok(db);
     const events = await db.transaction((sql) =>
       sql.query<{ accion: string }>(

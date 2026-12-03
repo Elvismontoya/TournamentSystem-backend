@@ -1485,8 +1485,38 @@ function olderCategory(tournament: Tournament, a: Player, b: Player): string {
 }
 
 /**
- * Checks two players as a pair of the modality and returns the category it plays (the older
- * of their own ones). They must be two, able to play together (genders), in no other pair of
+ * The category a pair plays: the one chosen by hand (`wanted`), else the one it already has
+ * (`current`), else the older of its players' own ones. Any of the tournament's categories,
+ * but never younger than the older player's own one (nobody plays down).
+ */
+function pairCategoryFor(
+  tournament: Tournament,
+  members: [Player, Player],
+  wanted: string | undefined,
+  current: string | undefined,
+): string {
+  const age = categoryAge(tournament.settings.sport);
+  const lowest = olderCategory(tournament, ...members);
+  if (wanted === undefined) {
+    return current !== undefined && age(current) >= age(lowest) ? current : lowest;
+  }
+  const category = wanted.trim();
+  if (!tournament.settings.categories.includes(category)) {
+    throw new HttpError(400, `La categoría «${category}» no es de este torneo.`);
+  }
+  if (age(category) < age(lowest)) {
+    const older = members.find((member) => member.category === lowest) ?? members[0];
+    throw new HttpError(
+      400,
+      `${older.name} es ${lowest}: la pareja no puede jugar ${category} (nadie juega en una categoría menor que la suya).`,
+    );
+  }
+  return category;
+}
+
+/**
+ * Checks two players as a pair of the modality and returns the category it plays (see
+ * pairCategoryFor). They must be two, able to play together (genders), in no other pair of
  * the modality, and the pair must have a competition in the tournament. `pair`: the pair being
  * changed; once it is in the bracket, it must stay in the same competition.
  */
@@ -1495,6 +1525,7 @@ function checkedPair(
   modality: PairModality,
   members: [Player, Player],
   pair?: Pair,
+  wanted?: string,
 ): string {
   const [a, b] = members;
   if (a.id === b.id) throw new HttpError(400, 'Elige dos jugadores distintos para la pareja.');
@@ -1515,7 +1546,7 @@ function checkedPair(
       );
     }
   }
-  const category = olderCategory(tournament, a, b);
+  const category = pairCategoryFor(tournament, members, wanted, pair?.category);
   const division = pairDivision(tournament.settings, modality, a.gender);
   if (division === null) {
     throw new HttpError(
@@ -1550,13 +1581,15 @@ function requireMembers(tournament: Tournament, playerIds: string[]): [Player, P
 }
 
 /**
- * Forms a pair by hand (two delegations, two categories: it plays the older one). A pair formed
- * after its bracket was drawn waits outside it until the bracket is drawn again.
+ * Forms a pair by hand (two delegations, two categories): it plays the category chosen, or the
+ * older of its players' own ones. A pair formed after its bracket was drawn waits outside it
+ * until it takes a bye or the bracket is drawn again.
  */
 export function addPair(
   tournamentId: string,
   modality: string,
   playerIds: string[],
+  category?: string,
 ): { view: TournamentView; added: Pair } {
   const tournament = load(tournamentId);
   const played = PAIR_MODALITIES.find((name) => name === modality);
@@ -1564,11 +1597,10 @@ export function addPair(
     throw new HttpError(400, `El torneo no tiene la modalidad «${modality}».`);
   }
   const members = requireMembers(tournament, playerIds);
-  const category = checkedPair(tournament, played, members);
   const added: Pair = {
     id: crypto.randomUUID(),
     modality: played,
-    category,
+    category: checkedPair(tournament, played, members, undefined, category),
     label: null,
     members,
   };
@@ -1577,19 +1609,21 @@ export function addPair(
 }
 
 /**
- * Changes the players of a pair. Once it is in the bracket this is the only change allowed (a
- * replacement: the pair keeps its place, and the change is kept in the audit trail), and it
- * must stay in the same competition.
+ * Changes the players of a pair, or its category (kept when not sent, unless a new player is
+ * older). Once it is in the bracket only a player can change (a replacement: the pair keeps
+ * its place, and the change is kept in the audit trail), and it must stay in the same
+ * competition.
  */
 export function updatePair(
   tournamentId: string,
   pairId: string,
   playerIds: string[],
+  category?: string,
 ): TournamentView {
   const tournament = load(tournamentId);
   const pair = requirePair(tournament, pairId);
   const members = requireMembers(tournament, playerIds);
-  pair.category = checkedPair(tournament, pair.modality, members, pair);
+  pair.category = checkedPair(tournament, pair.modality, members, pair, category);
   pair.members = members;
   return save(tournament);
 }
