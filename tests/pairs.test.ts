@@ -59,7 +59,13 @@ interface PairData {
 interface ViewData {
   players: PlayerData[];
   pairs: PairData[];
-  categories: { name: string; registered: number }[];
+  categories: {
+    name: string;
+    registered: number;
+    finished: boolean;
+    champion: PairData | null;
+    ranking: { position: number; player: PairData; reached: string }[] | null;
+  }[];
 }
 
 const settings = {
@@ -136,6 +142,40 @@ describe('Parejas de dobles y mixtos', () => {
     // The same file again: those pairs exist, nobody new.
     const again = await request('POST', url, { rows, dryRun: true });
     assert.deepEqual(again.data.pairs, []);
+  });
+
+  it('una sola pareja en su competencia es la campeona, sin llave', async () => {
+    const competition = (key: string) => {
+      const found = view.categories.find((candidate) => candidate.name === key);
+      assert.ok(found, `no hay competencia ${key}`);
+      return found;
+    };
+    const mixed = competition('Mixtos · Sub 13');
+    assert.equal(mixed.finished, true);
+    assert.equal(mixed.champion && names(mixed.champion), 'Ana / Carlos');
+    assert.deepEqual(
+      mixed.ranking?.map((entry) => [entry.position, names(entry.player), entry.reached]),
+      [[1, 'Ana / Carlos', 'Campeón']],
+    );
+    // Nobody: not over, no champion.
+    const empty = competition('Dobles · Sub 15 · Masculino');
+    assert.equal(empty.finished, false);
+    assert.equal(empty.champion, null);
+
+    // A second pair takes the title away: now there is a bracket to play.
+    const pair = await request('POST', `${id}/parejas`, {
+      modality: 'Dobles mixtos',
+      playerIds: [playerNamed(view, 'Bea').id, playerNamed(view, 'Dani').id],
+    });
+    assert.equal(pair.status, 201);
+    const two = (pair.data.view as ViewData).categories.find(
+      (candidate) => candidate.name === 'Mixtos · Sub 13',
+    );
+    assert.ok(two);
+    assert.equal(two.finished, false);
+    assert.equal(two.champion, null);
+    const added = pair.data.added as PairData;
+    assert.equal((await request('DELETE', `${id}/parejas/${added.id}`)).status, 200);
   });
 
   it('a mano: por defecto la categoría mayor, o la elegida; una sola pareja por modalidad', async () => {

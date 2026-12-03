@@ -48,7 +48,9 @@ in its bracket, only a player can be replaced (kept in `eventos`).
 A doubles bracket is drawn with its pairs (`POST /llaves/sorteo` on the competition): the best
 by the sum of both rankings are seeded (1 at the top, 2 at the bottom, 3-4 in the middle…; a
 quarter of the bracket), the byes go against the best seeds, and pairs of the same delegation
-meet as late as possible. A slot is then `{ kind: 'entry', id }` (the pair's id).
+meet as late as possible. A slot is then `{ kind: 'entry', id }` (the pair's id). A competition
+with a single pair (and no bracket) has nobody to play: that pair is its champion and the
+competition is over; a second pair opens it again.
 
 Each request is one transaction (`src/db/context.ts`): the tournament in the URL is read from
 its tables (locked when the request changes it), the services apply the rules of `domain/` to

@@ -582,10 +582,15 @@ function categoryView(
   competition: Competition,
   plan: ProgramPlan,
 ): CategoryView {
-  const ranking = rankingOf(scope);
   const knockout = isSingleGroup(scope) ? null : knockoutOf(scope, plan);
   const singleGroup = isSingleGroup(scope);
   const direct = isDirectKnockout(competition);
+  // Doubles with a single pair (and no bracket): nobody to play, that pair is the champion.
+  const alone =
+    direct && !scope.knockout && scope.pairs.length === 1 ? (scope.pairs.at(0) ?? null) : null;
+  const ranking: RankingEntry[] | null = alone
+    ? [{ position: 1, player: alone, reached: 'Campeón' }]
+    : rankingOf(scope);
   const inBracket = new Set(pairsInBracket(scope));
   return {
     name: competition.key,
@@ -600,8 +605,9 @@ function categoryView(
     knockout,
     ranking,
     singleGroup,
-    champion: singleGroup ? (ranking?.at(0)?.player ?? null) : (knockout?.champion ?? null),
-    finished: singleGroup ? ranking !== null : (knockout?.finished ?? false),
+    champion:
+      alone ?? (singleGroup ? (ranking?.at(0)?.player ?? null) : (knockout?.champion ?? null)),
+    finished: alone !== null || (singleGroup ? ranking !== null : (knockout?.finished ?? false)),
   };
 }
 
