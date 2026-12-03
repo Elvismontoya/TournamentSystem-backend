@@ -39,7 +39,14 @@ import {
   type PlayedKnockout,
   type SlotPlayer,
 } from '../domain/knockout.ts';
-import { individualPlayers, nextFreeBib, sortByRanking, type Player } from '../domain/players.ts';
+import {
+  individualPlayers,
+  nextFreeBib,
+  sortByRanking,
+  type Pair,
+  type Participant,
+  type Player,
+} from '../domain/players.ts';
 import { finalRanking, knockoutFinished, type RankingEntry } from '../domain/ranking.ts';
 import {
   allScopes,
@@ -51,6 +58,7 @@ import {
   type Division,
   type MatchCards,
   type MatchSchedule,
+  type PlayedModality,
   type Program,
   type Tournament,
 } from '../models/tournament.ts';
@@ -133,7 +141,8 @@ export interface KnockoutView extends KnockoutDraw {
   rounds: KnockoutMatchView[][];
   /** Match for 3rd place (round = final's round, index 1), or null if it isn't played. */
   thirdPlace: KnockoutMatchView | null;
-  champion: Player | null;
+  /** A player, or a pair in doubles. */
+  champion: Participant | null;
   /** Final decided and, if it is played, the match for 3rd place too. */
   finished: boolean;
   /** Any knockout result entered: the draw and the group stage can't change. */
@@ -194,14 +203,21 @@ export interface GroupStageView {
   knockoutSize: number;
 }
 
-/** One competition (a category in a division): its draw, matches, bracket and ranking. */
+/**
+ * One competition (a category in a division of a modality): its draw, matches, bracket and
+ * ranking.
+ */
 export interface CategoryView {
-  /** "Sub 19 · Femenino": the competition's key (used in the routes). */
+  /** "Sub 19 · Femenino", "Dobles · Sub 15 · Masculino": the competition's key (in the routes). */
   name: string;
+  /** "Individual", "Dobles" or "Dobles mixtos". */
+  modality: PlayedModality;
   category: string;
   division: Division;
-  /** Players of this competition. */
+  /** Players of this competition (pairs, in doubles). */
   registered: number;
+  /** Pairs of this competition (none in Individual). */
+  pairs: Pair[];
   /** Seeded players (top of the ranking, one per group), in seed order. */
   seedIds: string[];
   groupStage: GroupStageView | null;
@@ -210,8 +226,8 @@ export interface CategoryView {
   ranking: RankingEntry[] | null;
   /** A single group: no knockout, its table is the final result. */
   singleGroup: boolean;
-  /** Winner of the competition (knockout final, or 1st of a single group). */
-  champion: Player | null;
+  /** Winner of the competition (knockout final, or 1st of a single group): a player or a pair. */
+  champion: Participant | null;
   /** Over: knockout decided (with 3rd place if played), or single group fully played. */
   finished: boolean;
 }
@@ -224,6 +240,8 @@ export interface TournamentView {
   settings: SettingsView;
   /** Registered players of every category, highest ranking first. */
   players: Player[];
+  /** Pairs of doubles and mixed doubles of every category. */
+  pairs: Pair[];
   /** Nr. a new player gets if none is given (Nr. are unique in the whole tournament). */
   nextBib: number;
   /** One competition per category and division ("Sub 19 · Femenino"): they never mix. */
@@ -307,16 +325,21 @@ export function slotPlayerOf(tournament: CategoryScope): SlotPlayer {
   return (slot) => qualifiers[slot.groupIndex]?.[slot.place - 1]?.player ?? null;
 }
 
-/** The bracket played out with the current group qualifiers; null before it is drawn. */
+/**
+ * The bracket played out with the current group qualifiers (or, without groups, the pairs
+ * placed in it); null before it is drawn.
+ */
 export function knockoutRoundsOf(tournament: CategoryScope): PlayedKnockout | null {
-  const { knockout, groups, knockoutResults, settings } = tournament;
-  if (!knockout || !groups) return null;
+  const { knockout, groups, knockoutResults, settings, pairs } = tournament;
+  if (!knockout) return null;
+  if (!groups && knockout.slots.some((slot) => slot.kind === 'qualifier')) return null;
   return playKnockout(
     knockout,
     slotPlayerOf(tournament),
     knockoutResults,
     knockoutRulesOf(tournament),
     settings.thirdPlaceMatch,
+    (id) => pairs.find((pair) => pair.id === id) ?? null,
   );
 }
 
@@ -445,8 +468,9 @@ function rankingOf(tournament: CategoryScope): RankingEntry[] | null {
   if (isSingleGroup(tournament)) return singleGroupRanking(tournament);
   const { groups, results, settings } = tournament;
   const played = knockoutRoundsOf(tournament);
-  if (!groups || !played) return null;
-  const placings = groups.flatMap((group, groupIndex) =>
+  if (!played) return null;
+  // Without groups (doubles), only the bracket ranks.
+  const placings = (groups ?? []).flatMap((group, groupIndex) =>
     computeGroupTable(group, groupIndex, results, settings.groupRules).rows.map((row) => ({
       player: row.player,
       position: row.position,
@@ -538,9 +562,11 @@ function categoryView(
   const singleGroup = isSingleGroup(scope);
   return {
     name: competition.key,
+    modality: competition.modality,
     category: competition.category,
     division: competition.division,
-    registered: scope.players.length,
+    registered: scope.players.length + scope.pairs.length,
+    pairs: scope.pairs,
     seedIds: seedsOf(scope).map((player) => player.id),
     groupStage: groupStageOf(scope, plan),
     knockout,
@@ -559,6 +585,7 @@ export function tournamentView(tournament: Tournament): TournamentView {
     ownerId: tournament.ownerId,
     settings: settingsOf(tournament),
     players: tournament.players,
+    pairs: tournament.pairs,
     nextBib: nextFreeBib(tournament.players),
     categories: competitionsOf(tournament.settings).map((competition) =>
       categoryView(scopeOf(tournament, competition.key), competition, plan),

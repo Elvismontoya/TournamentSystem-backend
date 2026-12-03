@@ -2,12 +2,13 @@
 // the players eliminated in the groups by their place in their group. Pure functions.
 
 import { losing, roundName, type Entrant, type PlayedKnockout } from './knockout.ts';
-import type { Player } from './players.ts';
+import type { Participant, Player } from './players.ts';
 
 export interface RankingEntry {
   /** Shared by players eliminated in the same round (e.g. every quarterfinal loser is 5th). */
   position: number;
-  player: Player;
+  /** A player, or a pair in doubles. */
+  player: Participant;
   /** Where they finished: "Campeón", "Subcampeón", "Cuartos de final"… */
   reached: string;
 }
@@ -31,7 +32,7 @@ export function knockoutFinished({ champion, thirdPlace }: PlayedKnockout): bool
  * - Earlier rounds: every loser of a round shares the place after that round's players
  *   (quarterfinal losers 5th, round of 16 losers 9th…).
  * - Players eliminated in the groups follow, by their place in the group: every 3rd of a
- *   group shares the next place, then every 4th…
+ *   group shares the next place, then every 4th… (none in a competition without groups).
  */
 export function finalRanking(
   played: PlayedKnockout,

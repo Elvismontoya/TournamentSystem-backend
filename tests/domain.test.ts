@@ -34,9 +34,14 @@ import { categoryName, readPlayerRows, textToRows } from '../src/domain/playerIm
 import {
   delegationCodeConflict,
   delegationCodeOf,
+  delegationsOf,
   INDIVIDUAL_ONLY,
   nextFreeBib,
+  participantName,
+  rankingOf,
+  sameDelegation,
   sortByRanking,
+  type Pair,
   type Player,
 } from '../src/domain/players.ts';
 import { finalRanking, type RankingEntry } from '../src/domain/ranking.ts';
@@ -526,7 +531,7 @@ describe('llaves: avance de ganadores', () => {
       { player: player(1), position: 1 },
     ];
     const positions = (ranking: RankingEntry[] | null) =>
-      ranking?.map((entry) => [entry.position, entry.player.bib]);
+      ranking?.map((entry) => [entry.position, 'bib' in entry.player ? entry.player.bib : null]);
 
     it('sin partido por el 3.er puesto, los dos semifinalistas comparten el 3.º', () => {
       const played = playKnockout(draw, known, results, DEFAULT_RULES);
@@ -680,6 +685,49 @@ describe('llaves', () => {
     assert.ok(
       moved.warnings.some((warning) => warning.includes('grupo 1 están en la misma mitad')),
     );
+  });
+});
+
+describe('parejas', () => {
+  const of = (delegation: string, bib: number, ranking: number | null): Player => ({
+    ...player(bib, ranking),
+    name: `J${String(bib)}`,
+    delegation,
+  });
+  const pair = (id: string, a: Player, b: Player): Pair => ({
+    id,
+    modality: 'Dobles',
+    category: 'Sub 15',
+    label: null,
+    members: [a, b],
+  });
+
+  it('el ranking de la pareja es la suma de los dos (sin ninguno, no tiene)', () => {
+    const strong = pair('a', of('JERICÓ', 1, 300), of('JERICÓ', 2, 200));
+    const half = pair('b', of('AMAGÁ', 3, 450), of('AMAGÁ', 4, null));
+    const none = pair('c', of('VENECIA', 5, null), of('VENECIA', 6, null));
+    assert.equal(rankingOf(strong), 500);
+    assert.equal(rankingOf(half), 450);
+    assert.equal(rankingOf(none), null);
+    assert.deepEqual(
+      sortByRanking([none, half, strong]).map((entry) => entry.id),
+      ['a', 'b', 'c'],
+    );
+    assert.equal(participantName(strong), 'J1 / J2');
+  });
+
+  it('una pareja de dos ligas choca con cualquiera de ellas', () => {
+    const mixed = pair('a', of('Jericó', 1, null), of('AMAGÁ', 2, null));
+    const amaga = pair('b', of('Amagá', 3, null), of('amagá ', 4, null));
+    const venecia = pair('c', of('VENECIA', 5, null), of('VENECIA', 6, null));
+    assert.deepEqual(
+      delegationsOf(mixed).map(({ name }) => name),
+      ['Jericó', 'AMAGÁ'],
+    );
+    assert.equal(sameDelegation(mixed, amaga), true);
+    assert.equal(sameDelegation(mixed, venecia), false);
+    // A player against a pair: also through either of its players.
+    assert.equal(sameDelegation(of('JERICÓ', 7, null), mixed), true);
   });
 });
 

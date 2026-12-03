@@ -1,6 +1,8 @@
 // Knockout rules: places group winners and runners-up in the main bracket (seed positions,
 // runner-up in the opposite half, byes), checks hand-made draws, and plays the bracket out
-// (each match winner advances to the next round). Pure functions: no UI, no database, no HTTP.
+// (each match winner advances to the next round). A competition without groups (doubles,
+// mixed doubles) puts its participants in the bracket directly. Pure functions: no UI, no
+// database, no HTTP.
 
 import {
   summarizeMatch,
@@ -9,10 +11,16 @@ import {
   type MatchSummary,
   type Results,
 } from './groupStage.ts';
-import { sameDelegation, type Player } from './players.ts';
+import { sameDelegation, type Participant } from './players.ts';
 
-/** What occupies a bracket position: a group qualifier (1st or 2nd of a group) or a bye. */
-export type BracketSlot = { kind: 'qualifier'; place: 1 | 2; groupIndex: number } | { kind: 'bye' };
+/**
+ * What occupies a bracket position: a group qualifier (1st or 2nd of a group), a participant
+ * placed directly (a competition without groups: a pair, by its id) or a bye.
+ */
+export type BracketSlot =
+  | { kind: 'qualifier'; place: 1 | 2; groupIndex: number }
+  | { kind: 'entry'; id: string }
+  | { kind: 'bye' };
 
 export interface KnockoutDraw {
   /** Bracket size (power of 2): 8, 16, 32, 64… */
@@ -77,7 +85,9 @@ const meetingRound = (a: number, b: number) => Math.floor(Math.log2(a ^ b));
 
 type QualifierSlot = Extract<BracketSlot, { kind: 'qualifier' }>;
 /** Who holds a qualifier slot, or null while the group isn't decided. */
-export type SlotPlayer = (slot: QualifierSlot) => Player | null;
+export type SlotPlayer = (slot: QualifierSlot) => Participant | null;
+/** The participant placed directly with this id, or null if it isn't in the competition. */
+export type EntryOf = (id: string) => Participant | null;
 
 /**
  * Positions (1-based, by group) of the group winners: winner of group 1 at the top, group 2
@@ -272,9 +282,14 @@ export function isFixedSeedSlot(slot: BracketSlot): boolean {
   return slot.kind === 'qualifier' && slot.place === 1 && slot.groupIndex <= 1;
 }
 
-/** Stable key for a slot: "1-0" = 1st of group 1, "2-3" = 2nd of group 4, "bye". */
+/**
+ * Stable key for a slot: "1-0" = 1st of group 1, "2-3" = 2nd of group 4, "e:<id>" = a
+ * participant placed directly, "bye".
+ */
 export function slotKey(slot: BracketSlot): string {
-  return slot.kind === 'bye' ? 'bye' : `${String(slot.place)}-${String(slot.groupIndex)}`;
+  if (slot.kind === 'bye') return 'bye';
+  if (slot.kind === 'entry') return `e:${slot.id}`;
+  return `${String(slot.place)}-${String(slot.groupIndex)}`;
 }
 
 /**
@@ -333,9 +348,9 @@ export function moveSlot(draw: KnockoutDraw, position: number, slot: BracketSlot
 
 /* ---------- Playing the bracket ---------- */
 
-/** Who occupies one side of a knockout match. */
+/** Who occupies one side of a knockout match ("player": a player or, in doubles, a pair). */
 export type Entrant =
-  | { kind: 'player'; player: Player }
+  | { kind: 'player'; player: Participant }
   /** Empty position: the other side passes straight through. */
   | { kind: 'bye' }
   /** Not known yet (group not finished, or the previous match not played). */
@@ -416,7 +431,7 @@ function playMatch(
 export interface PlayedKnockout {
   /** Every round's matches; the last round holds the final. */
   rounds: KnockoutMatch[][];
-  champion: Player | null;
+  champion: Participant | null;
   /**
    * Match for 3rd place between the semifinal losers (null if it isn't played: then both
    * share 3rd place). It lives in the final's round as match 1, so its result key is
@@ -427,20 +442,21 @@ export interface PlayedKnockout {
 
 /**
  * Plays the bracket out round by round: first-round sides come from the draw (`playerOf`
- * resolves each qualifier slot, null while the group isn't decided); in later rounds each
- * side is whoever advanced from the two matches feeding it. With `thirdPlaceMatch`, the
- * semifinal losers play for 3rd place.
+ * resolves each qualifier slot, null while the group isn't decided; `entryOf` each participant
+ * placed directly); in later rounds each side is whoever advanced from the two matches feeding
+ * it. With `thirdPlaceMatch`, the semifinal losers play for 3rd place.
  */
 export function playKnockout(
   draw: KnockoutDraw,
-  playerOf: (slot: Extract<BracketSlot, { kind: 'qualifier' }>) => Player | null,
+  playerOf: SlotPlayer,
   results: Results,
   rules: GroupRules,
   thirdPlaceMatch = false,
+  entryOf: EntryOf = () => null,
 ): PlayedKnockout {
   let current: Entrant[] = draw.slots.map((slot): Entrant => {
     if (slot.kind === 'bye') return { kind: 'bye' };
-    const player = playerOf(slot);
+    const player = slot.kind === 'entry' ? entryOf(slot.id) : playerOf(slot);
     return player ? { kind: 'player', player } : { kind: 'pending' };
   });
 

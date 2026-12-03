@@ -423,9 +423,115 @@ CREATE TABLE intentos (
 CREATE INDEX intentos_reinicia ON intentos (reinicia);
 `;
 
+/**
+ * Modalities: a competition is a category × division of a modality (Individual, Dobles, Dobles
+ * mixtos), and doubles are played by pairs of registered players, straight in the bracket (no
+ * groups): a bracket position and a match side can be a pair.
+ */
+const PAIRS = `
+-- The tournament's divisions are a setting of their own: Dobles mixtos is always "Mixto".
+ALTER TABLE torneos ADD COLUMN ramas rama[];
+UPDATE torneos t SET ramas = coalesce(
+  (SELECT array_agg(r.rama ORDER BY r.primera)
+   FROM (SELECT rama, min(orden) AS primera FROM competencias
+         WHERE torneo_id = t.id GROUP BY rama) r),
+  '{}');
+ALTER TABLE torneos ALTER COLUMN ramas SET NOT NULL;
+ALTER TABLE torneos ADD CONSTRAINT torneos_ramas_check CHECK (cardinality(ramas) <= 3);
+
+-- Every competition so far is Individual; it belongs to one of the tournament's modalities.
+ALTER TABLE competencias ADD COLUMN modalidad_id smallint;
+UPDATE competencias SET modalidad_id = (SELECT id FROM modalidades WHERE codigo = 'individual');
+INSERT INTO torneo_modalidades (torneo_id, modalidad_id, orden)
+  SELECT DISTINCT c.torneo_id, c.modalidad_id,
+         (SELECT count(*) FROM torneo_modalidades m WHERE m.torneo_id = c.torneo_id)
+  FROM competencias c
+  ON CONFLICT DO NOTHING;
+ALTER TABLE competencias ALTER COLUMN modalidad_id SET NOT NULL;
+ALTER TABLE competencias ADD CONSTRAINT competencias_modalidad_fkey
+  FOREIGN KEY (torneo_id, modalidad_id) REFERENCES torneo_modalidades (torneo_id, modalidad_id)
+  DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE competencias DROP CONSTRAINT competencias_torneo_id_categoria_id_rama_key;
+ALTER TABLE competencias ADD CONSTRAINT competencias_unica
+  UNIQUE (torneo_id, modalidad_id, categoria_id, rama);
+
+-- ===== Parejas =====
+-- Two registered players who play doubles or mixed doubles together, in one category (the
+-- older of the two players' own ones).
+CREATE TABLE parejas (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  torneo_id    uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  modalidad_id smallint NOT NULL REFERENCES modalidades,
+  categoria_id smallint NOT NULL REFERENCES categorias,
+  etiqueta     text CHECK (char_length(etiqueta) BETWEEN 1 AND 40),   -- DM1; NULL = a mano
+  orden        integer NOT NULL,
+  UNIQUE (id, modalidad_id)
+);
+CREATE INDEX parejas_torneo ON parejas (torneo_id);
+
+-- A player is in one pair per modality at most (one of doubles, one of mixed doubles).
+CREATE TABLE pareja_integrantes (
+  pareja_id      uuid NOT NULL,
+  modalidad_id   smallint NOT NULL,
+  posicion       smallint NOT NULL CHECK (posicion IN (1, 2)),
+  inscripcion_id uuid NOT NULL REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  PRIMARY KEY (pareja_id, posicion),
+  UNIQUE (modalidad_id, inscripcion_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (pareja_id, modalidad_id) REFERENCES parejas (id, modalidad_id) ON DELETE CASCADE
+);
+CREATE INDEX pareja_integrantes_inscripcion ON pareja_integrantes (inscripcion_id);
+
+-- ===== A pair in the bracket =====
+-- The position's check names the old type's values: it goes first and comes back after.
+DO $$ DECLARE c text; BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+           WHERE conrelid = 'cuadro_posiciones'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%clasificado%' LOOP
+    EXECUTE format('ALTER TABLE cuadro_posiciones DROP CONSTRAINT %I', c);
+  END LOOP;
+END $$;
+CREATE TYPE tipo_posicion_v2 AS ENUM ('clasificado', 'bye', 'pareja');
+ALTER TABLE cuadro_posiciones
+  ALTER COLUMN tipo TYPE tipo_posicion_v2 USING tipo::text::tipo_posicion_v2;
+DROP TYPE tipo_posicion;
+ALTER TYPE tipo_posicion_v2 RENAME TO tipo_posicion;
+ALTER TABLE cuadro_posiciones ADD COLUMN pareja_id uuid
+  REFERENCES parejas DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE cuadro_posiciones ADD CONSTRAINT cuadro_posiciones_tipo_check CHECK (
+     (tipo = 'bye' AND grupo_id IS NULL AND puesto IS NULL AND pareja_id IS NULL)
+  OR (tipo = 'clasificado' AND grupo_id IS NOT NULL AND puesto IS NOT NULL AND pareja_id IS NULL)
+  OR (tipo = 'pareja' AND pareja_id IS NOT NULL AND grupo_id IS NULL AND puesto IS NULL));
+ALTER TABLE cuadro_posiciones ADD CONSTRAINT cuadro_posiciones_pareja_unica
+  UNIQUE (competencia_id, pareja_id) DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX cuadro_posiciones_pareja ON cuadro_posiciones (pareja_id);
+
+-- ===== A pair on a side of a match =====
+-- Each side is a player (lado_1/lado_2) or a pair (pareja_1/pareja_2), never both.
+DO $$ DECLARE c text; BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+           WHERE conrelid = 'partidos'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%lado_1 IS NOT NULL%' LOOP
+    EXECUTE format('ALTER TABLE partidos DROP CONSTRAINT %I', c);
+  END LOOP;
+END $$;
+ALTER TABLE partidos
+  ADD COLUMN pareja_1 uuid REFERENCES parejas DEFERRABLE INITIALLY DEFERRED,
+  ADD COLUMN pareja_2 uuid REFERENCES parejas DEFERRABLE INITIALLY DEFERRED,
+  ADD CONSTRAINT partidos_lado_1_uno CHECK (lado_1 IS NULL OR pareja_1 IS NULL),
+  ADD CONSTRAINT partidos_lado_2_uno CHECK (lado_2 IS NULL OR pareja_2 IS NULL),
+  ADD CONSTRAINT partidos_parejas_distintas
+    CHECK (pareja_1 IS NULL OR pareja_2 IS NULL OR pareja_1 <> pareja_2),
+  ADD CONSTRAINT partidos_lados_listos CHECK (
+    estado IN ('pendiente', 'bye')
+    OR (num_nonnulls(lado_1, pareja_1) = 1 AND num_nonnulls(lado_2, pareja_2) = 1));
+CREATE INDEX partidos_pareja_1 ON partidos (pareja_1);
+CREATE INDEX partidos_pareja_2 ON partidos (pareja_2);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
+  { version: 3, name: 'modalidades y parejas', sql: PAIRS },
 ];
 
 /** What the migrations need from the database. */

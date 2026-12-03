@@ -5,7 +5,7 @@
 
 import type { Group, GroupRules, Results } from '../domain/groupStage.ts';
 import type { KnockoutDraw } from '../domain/knockout.ts';
-import { categoriesOf, type Player } from '../domain/players.ts';
+import { categoriesOf, type Pair, type Player } from '../domain/players.ts';
 
 /** Everything the organizer edits in Configuración (except the name). */
 export interface TournamentSettings {
@@ -20,7 +20,8 @@ export interface TournamentSettings {
   categories: string[];
   /**
    * Divisions by gender ("rama"): "Masculino" and/or "Femenino", or "Mixto" alone (men and
-   * women play together). Each category × division is its own competition.
+   * women play together). Each category × division is its own competition, in Individual and
+   * in Dobles; Dobles mixtos is one per category (always "Mixto").
    */
   divisions: Division[];
   /** ISO date (YYYY-MM-DD). */
@@ -109,6 +110,8 @@ export interface Tournament {
   settings: TournamentSettings;
   /** Registered players of every category (kept sorted by ranking). */
   players: Player[];
+  /** Pairs of doubles and mixed doubles (their players are in `players`). */
+  pairs: Pair[];
   /** Draw of each competition, by its key ("Sub 19 · Femenino"; created when first used). */
   stages: Partial<Record<string, CategoryStage>>;
   /**
@@ -182,8 +185,10 @@ export interface CategoryScope extends CategoryStage {
   settings: TournamentSettings;
   /** The competition's key ("Sub 19 · Femenino"). */
   category: string;
-  /** Players of this competition only. */
+  /** Players of this competition only (Individual; none in doubles). */
   players: Player[];
+  /** Pairs of this competition only (Dobles, Dobles mixtos; none in Individual). */
+  pairs: Pair[];
 }
 
 export function emptyStage(): CategoryStage {
@@ -200,33 +205,89 @@ export function emptyStage(): CategoryStage {
 export const DIVISIONS = ['Masculino', 'Femenino', 'Mixto'] as const;
 export type Division = (typeof DIVISIONS)[number];
 
-/** One competition of the tournament: a category in a division ("Sub 19 · Femenino"). */
+export const INDIVIDUAL = 'Individual';
+
+/**
+ * Modalities with their competitions today: Individual (groups, then the bracket) and the
+ * pairs' ones (straight to the bracket). Equipos comes later.
+ */
+export const PLAYED_MODALITIES = [INDIVIDUAL, 'Dobles', 'Dobles mixtos'] as const;
+export type PlayedModality = (typeof PLAYED_MODALITIES)[number];
+
+/**
+ * One competition of the tournament: a category in a division of a modality ("Sub 19 ·
+ * Femenino", "Dobles · Sub 15 · Masculino", "Mixtos · Sub 13").
+ */
 export interface Competition {
-  /** "Sub 19 · Femenino": how it is named in the routes and the view. */
+  /** How it is named in the routes and the view. */
   key: string;
+  modality: PlayedModality;
   category: string;
   division: Division;
 }
 
-/** Every competition: each category in each division, in the settings' order. */
+/**
+ * A competition's key. Individual keeps the plain "category · division" (links, programs and
+ * draws saved before the modalities keep working).
+ */
+export function competitionKey(
+  modality: PlayedModality,
+  category: string,
+  division: Division,
+): string {
+  if (modality === 'Dobles mixtos') return `Mixtos · ${category}`;
+  if (modality === 'Dobles') return `Dobles · ${category} · ${division}`;
+  return `${category} · ${division}`;
+}
+
+const isPlayedModality = (name: string): name is PlayedModality =>
+  (PLAYED_MODALITIES as readonly string[]).includes(name);
+
+/**
+ * Every competition, modality by modality in the settings' order: each category in each
+ * division (Dobles mixtos: each category, "Mixto").
+ */
 export function competitionsOf(settings: TournamentSettings): Competition[] {
-  return settings.categories.flatMap((category) =>
-    settings.divisions.map((division) => ({
-      key: `${category} · ${division}`,
-      category,
-      division,
-    })),
+  return settings.modalities.filter(isPlayedModality).flatMap((modality) =>
+    settings.categories.flatMap((category) => {
+      const divisions: Division[] = modality === 'Dobles mixtos' ? ['Mixto'] : settings.divisions;
+      return divisions.map((division) => ({
+        key: competitionKey(modality, category, division),
+        modality,
+        category,
+        division,
+      }));
+    }),
   );
 }
 
+/** A competition without groups: its participants go straight to the bracket (the pairs'). */
+export function isDirectKnockout(competition: Pick<Competition, 'modality'>): boolean {
+  return competition.modality !== INDIVIDUAL;
+}
+
 /**
- * A player plays in a competition: one of their categories (own or signed up for), and the
- * same gender unless it is mixed.
+ * A player plays in an Individual competition: one of their categories (own or signed up
+ * for), and the same gender unless it is mixed.
  */
 export function playsIn(player: Player, competition: Competition): boolean {
+  if (competition.modality !== INDIVIDUAL) return false;
   if (!categoriesOf(player).includes(competition.category)) return false;
   if (competition.division === 'Mixto') return true;
   return player.gender === (competition.division === 'Femenino' ? 'F' : 'M');
+}
+
+/**
+ * A pair plays in a competition of its modality and category: in Dobles, the division of
+ * both players' gender (any in "Mixto"); Dobles mixtos has a single one.
+ */
+export function pairPlaysIn(pair: Pair, competition: Competition): boolean {
+  if (pair.modality !== competition.modality || pair.category !== competition.category) {
+    return false;
+  }
+  if (competition.division === 'Mixto') return true;
+  const gender = competition.division === 'Femenino' ? 'F' : 'M';
+  return pair.members.every((member) => member.gender === gender);
 }
 
 /** The competition a player plays in, or undefined if none fits (e.g. no gender given). */
@@ -252,6 +313,7 @@ export function scopeOf(tournament: Tournament, key: string): CategoryScope {
     settings: tournament.settings,
     category: key,
     players: competition ? tournament.players.filter((player) => playsIn(player, competition)) : [],
+    pairs: competition ? tournament.pairs.filter((pair) => pairPlaysIn(pair, competition)) : [],
     groups: stage.groups,
     results: stage.results,
     knockout: stage.knockout,

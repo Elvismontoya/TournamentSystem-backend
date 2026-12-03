@@ -806,6 +806,25 @@ describe('Crear torneo', () => {
     assert.deepEqual(names('Sub 13 · Mixto'), [2]);
   });
 
+  it('al importar, la X en una categoría menor a la propia no inscribe al jugador ahí', async () => {
+    const id = '/copa-sub-13-nandu-2';
+    const rows = [
+      ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13'],
+      // PREJUVENIL is Sub 13: the X under SUB 11 is playing down.
+      ['Tomás Vélez', 'ANDES', 'M', 'X', 'PREJUVENIL', 'X', 'X'],
+    ];
+    const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
+    assert.deepEqual(preview.data.errors, []);
+    assert.deepEqual(preview.data.notices, [
+      '1 jugador marcado con X en una categoría menor a la suya: no se inscribe ahí (se juega en la categoría propia o en una mayor).',
+    ]);
+    const players = preview.data.players as { category: string; categories: string[] }[];
+    assert.deepEqual(
+      players.map(({ category, categories }) => [category, categories]),
+      [['Sub 13', ['Sub 13']]],
+    );
+  });
+
   it('al volver a subir el archivo, a los ya inscritos se les suman las categorías nuevas', async () => {
     const id = '/copa-sub-13-nandu-2';
     // Iris (Sub 11) was imported with no other category; now she also has an X in SUB 13.

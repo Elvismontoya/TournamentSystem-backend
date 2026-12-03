@@ -4,13 +4,22 @@
 // Run with: npm test
 
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { inTransaction } from '../src/db/context.ts';
 import { pgliteDatabase, type Database } from '../src/db/database.ts';
 import { migrate, MIGRATIONS } from '../src/db/migrations.ts';
-import { cleanExpired, migrationClient } from '../src/db/setup.ts';
+import { cleanExpired, migrationClient, prepareData } from '../src/db/setup.ts';
+import type { Pair } from '../src/domain/players.ts';
+import { emptyStage } from '../src/models/tournament.ts';
 import { findSession, saveSession } from '../src/repositories/session.repository.ts';
+import {
+  findTournament,
+  preloadTournament,
+  saveTournament,
+} from '../src/repositories/tournament.repository.ts';
+import { tournamentView } from '../src/services/tournament.view.ts';
 import { startTestApp, testDatabase, type TestApp } from './testApp.ts';
 
 const OWNER = { name: 'Ana', email: 'ana@club.test', password: 'clave-de-ana' };
@@ -335,6 +344,213 @@ describe('Esquema y mantenimiento', () => {
       MIGRATIONS.map((migration) => migration.version),
     );
     assert.deepEqual(await migrate(migrationClient(db)), [], 'una base al día no cambia');
+  });
+
+  it('la migración 3 (modalidades) conserva los torneos que ya existían', async () => {
+    const old = pgliteDatabase(new PGlite());
+    const query = <Row = Json>(text: string, params?: unknown[]) =>
+      old.transaction((sql) => sql.query<Row>(text, params));
+    /** The id of the row an INSERT … RETURNING id creates. */
+    const insert = async (text: string, params?: unknown[]): Promise<string> => {
+      const id = (await query<{ id: string }>(text, params)).at(0)?.id;
+      assert.ok(id, text);
+      return id;
+    };
+    try {
+      // A tournament saved with the schema of version 2 (before modalities and pairs).
+      await migrate(migrationClient(old), MIGRATIONS.slice(0, 2));
+      const user = await insert(
+        "INSERT INTO usuarios (nombre, email, password_hash) VALUES ('Ana', 'ana@club.test', 'x') RETURNING id",
+      );
+      const id = await insert(
+        `INSERT INTO torneos (slug, organizador_id, nombre, deporte_id, formato_id, mesas,
+           tamano_grupo, clasificados_por_grupo, sembrado, puntuacion, sets_grupo, sets_llaves,
+           puntos_set, margen_set, puntos_victoria, puntos_derrota, puntos_wo, tercer_puesto,
+           minutos_partido, minutos_grupo)
+         SELECT 'copa-vieja', $1, 'Copa vieja', d.id, f.id, 4, 4, 2, true, 'points', 5, 5, 11,
+                2, 2, 1, 0, false, 20, 60
+         FROM deportes d, formatos f
+         WHERE d.codigo = 'tenis-de-mesa' AND f.codigo = 'grupos-eliminacion'
+         RETURNING id`,
+        [user],
+      );
+      await query(
+        `INSERT INTO torneo_modalidades (torneo_id, modalidad_id, orden)
+         SELECT $1, id, 0 FROM modalidades WHERE codigo = 'individual'`,
+        [id],
+      );
+      // Masculino first (orden 0), then Femenino.
+      const men = await insert(
+        `INSERT INTO competencias (torneo_id, categoria_id, rama, orden)
+         SELECT $1, id, 'Masculino', 0 FROM categorias WHERE codigo = 'mayores' RETURNING id`,
+        [id],
+      );
+      await query(
+        `INSERT INTO competencias (torneo_id, categoria_id, rama, orden)
+         SELECT $1, id, 'Femenino', 1 FROM categorias WHERE codigo = 'mayores'`,
+        [id],
+      );
+      const luis = await insert(
+        `INSERT INTO inscripciones (torneo_id, numero, nombre, genero, orden)
+         VALUES ($1, 1, 'Luis', 'M', 0) RETURNING id`,
+        [id],
+      );
+      const juan = await insert(
+        `INSERT INTO inscripciones (torneo_id, numero, nombre, genero, orden)
+         VALUES ($1, 2, 'Juan', 'M', 1) RETURNING id`,
+        [id],
+      );
+      const group = await insert(
+        "INSERT INTO grupos (competencia_id, numero, nombre) VALUES ($1, 1, '1') RETURNING id",
+        [men],
+      );
+      await query('INSERT INTO cuadros (competencia_id, tamano) VALUES ($1, 2)', [men]);
+      await query(
+        `INSERT INTO cuadro_posiciones (competencia_id, posicion, tipo, grupo_id, puesto)
+         VALUES ($1, 1, 'clasificado', $2, 1), ($1, 2, 'bye', NULL, NULL)`,
+        [men, group],
+      );
+      await query(
+        `INSERT INTO partidos (competencia_id, fase, grupo_id, posicion, numero, lado_1, lado_2,
+           estado)
+         VALUES ($1, 'grupo', $2, 0, 1, $3, $4, 'listo')`,
+        [men, group, luis, juan],
+      );
+
+      assert.deepEqual(await migrate(migrationClient(old)), [3]);
+
+      const [converted] = await query<{ ramas: string; modalidades: string[] }>(
+        `SELECT t.ramas::text AS ramas,
+                array(SELECT m.codigo FROM competencias c JOIN modalidades m ON m.id = c.modalidad_id
+                      WHERE c.torneo_id = t.id ORDER BY c.orden) AS modalidades
+         FROM torneos t WHERE t.id = $1`,
+        [id],
+      );
+      assert.deepEqual(converted, {
+        ramas: '{Masculino,Femenino}',
+        modalidades: ['individual', 'individual'],
+      });
+      assert.deepEqual(
+        (
+          await query<{ tipo: string }>(
+            'SELECT tipo::text AS tipo FROM cuadro_posiciones ORDER BY posicion',
+          )
+        ).map((row) => row.tipo),
+        ['clasificado', 'bye'],
+      );
+      // A match ready to play still needs both sides (now a player or a pair).
+      await assert.rejects(
+        query(
+          `INSERT INTO partidos (competencia_id, fase, grupo_id, posicion, numero, estado)
+           VALUES ($1, 'grupo', $2, 1, 2, 'listo')`,
+          [men, group],
+        ),
+        /partidos_lados_listos/,
+      );
+    } finally {
+      await old.close();
+    }
+  });
+
+  it('las parejas y un cuadro de dobles (sin grupos) se guardan y se leen igual', async () => {
+    const fresh = await testDatabase();
+    const slug = 'open-nacional-2026';
+    const key = 'Dobles · Mayores · Masculino';
+    try {
+      await prepareData(fresh);
+      const pairIds = await inTransaction(fresh, async () => {
+        await preloadTournament(slug, true);
+        const tournament = findTournament(slug);
+        assert.ok(tournament);
+        tournament.settings.modalities = ['Individual', 'Dobles'];
+        const players = tournament.players;
+        tournament.pairs = [0, 2, 4, 6].map((first, index): Pair => {
+          const a = players.at(first);
+          const b = players.at(first + 1);
+          assert.ok(a && b);
+          return {
+            id: randomUUID(),
+            modality: 'Dobles',
+            category: 'Mayores',
+            label: index === 3 ? null : `DM${String(index + 1)}`,
+            members: [a, b],
+          };
+        });
+        const ids = tournament.pairs.map((pair) => pair.id);
+        tournament.stages[key] = {
+          ...emptyStage(),
+          knockout: {
+            size: 4,
+            slots: [0, 3, 2, 1].map((index) => ({ kind: 'entry', id: ids.at(index) ?? '' })),
+            warnings: [],
+          },
+          knockoutResults: {
+            '0-0': {
+              sets: [
+                [11, 5],
+                [11, 6],
+                [11, 7],
+              ],
+            },
+          },
+        };
+        saveTournament(tournament);
+        return ids;
+      });
+
+      const view = await inTransaction(fresh, async () => {
+        await preloadTournament(slug, false);
+        const tournament = findTournament(slug);
+        assert.ok(tournament);
+        assert.deepEqual(
+          tournament.pairs.map((pair) => [pair.id, pair.label, pair.members.length]),
+          pairIds.map((id, index) => [id, index === 3 ? null : `DM${String(index + 1)}`, 2]),
+        );
+        return tournamentView(tournament);
+      });
+      const doubles = view.categories.find((competition) => competition.name === key);
+      assert.ok(doubles);
+      assert.equal(doubles.modality, 'Dobles');
+      assert.equal(doubles.registered, 4);
+      assert.equal(doubles.groupStage, null);
+      // The first semifinal was played: its winner (pair 1) is in the final.
+      const final = doubles.knockout?.rounds.at(1)?.at(0);
+      const first = final?.entrants[0];
+      assert.equal(first?.kind === 'player' ? first.player.id : null, pairIds[0]);
+      // Individual didn't change: same key and players.
+      const individual = view.categories.find((c) => c.name === 'Mayores · Masculino');
+      assert.equal(individual?.registered, 16);
+
+      // Each match side is a pair in the table of matches (players' columns empty).
+      const sides = await fresh.transaction((sql) =>
+        sql.query<{ pareja_1: string | null; lado_1: string | null; estado: string }>(
+          `SELECT p.pareja_1, p.lado_1, p.estado::text AS estado FROM partidos p
+           JOIN competencias c ON c.id = p.competencia_id
+           JOIN modalidades m ON m.id = c.modalidad_id
+           WHERE m.codigo = 'dobles' AND p.ronda = 0 ORDER BY p.posicion`,
+        ),
+      );
+      assert.deepEqual(sides, [
+        { pareja_1: pairIds[0], lado_1: null, estado: 'terminado' },
+        { pareja_1: pairIds[2], lado_1: null, estado: 'listo' },
+      ]);
+
+      // A player is in one doubles pair at most: the database refuses a second one.
+      await assert.rejects(
+        inTransaction(fresh, async () => {
+          await preloadTournament(slug, true);
+          const tournament = findTournament(slug);
+          const one = tournament?.pairs.at(0);
+          const two = tournament?.pairs.at(1);
+          assert.ok(tournament && one && two);
+          two.members = [one.members[0], two.members[1]];
+          saveTournament(tournament);
+        }),
+        /pareja_integrantes_modalidad_id_inscripcion_id_key/,
+      );
+    } finally {
+      await fresh.close();
+    }
   });
 
   it('una migración que falla no deja nada a medias', async () => {

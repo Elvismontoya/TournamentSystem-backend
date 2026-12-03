@@ -28,11 +28,16 @@ In an empty database outside production the server creates the example tournamen
 
 ## Data model
 
-Relational (`src/db/migrations.ts`): `torneos` → `competencias` (category × division) →
-`grupos`, `cuadros`, `partidos` (with `sets` and `tarjetas`); `inscripciones` and
-`delegaciones` per tournament; `programa_dias` → `programa_filas` → `programa_celdas`;
-catalogs (`deportes`, `formatos`, `modalidades`, `categorias`); accounts (`usuarios`,
-`sesiones`, `tokens_cuenta`); and `eventos` (who changed which result, schedule or cards).
+Relational (`src/db/migrations.ts`): `torneos` → `competencias` (category × division ×
+modality) → `grupos`, `cuadros`, `partidos` (with `sets` and `tarjetas`); `inscripciones` and
+`delegaciones` per tournament, and `parejas` (→ `pareja_integrantes`) for doubles and mixed
+doubles; `programa_dias` → `programa_filas` → `programa_celdas`; catalogs (`deportes`,
+`formatos`, `modalidades`, `categorias`); accounts (`usuarios`, `sesiones`, `tokens_cuenta`);
+`intentos` (attempt limits); and `eventos` (who changed which result, schedule or cards).
+
+Individual plays groups, then the bracket (its positions are group qualifiers). Doubles and
+mixed doubles have no groups: their pairs go straight into the bracket, and a match side is a
+player (`lado_1`, `lado_2`) or a pair (`pareja_1`, `pareja_2`).
 
 Each request is one transaction (`src/db/context.ts`): the tournament in the URL is read from
 its tables (locked when the request changes it), the services apply the rules of `domain/` to

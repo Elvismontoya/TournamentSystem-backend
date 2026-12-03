@@ -91,6 +91,7 @@ function exampleTournament(ownerId: string): Tournament {
     ownerId,
     settings: structuredClone(EXAMPLE_SETTINGS),
     players: sortByRanking(examplePlayers()),
+    pairs: [],
     stages: {},
     program: { days: [], minutes: { ...DEFAULT_PROGRAM_MINUTES } },
     eventCodes: {},

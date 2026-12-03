@@ -550,6 +550,7 @@ export async function createTournament(
     ownerId,
     settings: structuredClone(NEW_TOURNAMENT_SETTINGS),
     players: [],
+    pairs: [],
     stages: {},
     program: { days: [], minutes: { ...DEFAULT_PROGRAM_MINUTES } },
     eventCodes: {},
@@ -991,6 +992,9 @@ export function previewImport(
   let skippedExisting = 0;
   // Categories marked in the file that the tournament doesn't have.
   const ignoredCategories = new Set<string>();
+  // Players marked with an X in a category younger than their own: nobody plays down.
+  const playingDown = new Set<string>();
+  const age = categoryAge(tournament.settings.sport);
   // Codes in the file that aren't valid codes, by code.
   const badCodes = new Map<string, BadCode & { written: string | null }>();
   // Players already registered, by name and category: a list sent again doesn't duplicate them
@@ -1013,11 +1017,18 @@ export function previewImport(
       skippedByCategory++;
       continue;
     }
-    // The categories marked with an X: the tournament's are kept, the others ignored.
+    // The categories marked with an X: the tournament's are kept, the others ignored; so are
+    // the ones younger than the player's own (one plays in their own category or an older one).
     const marked = (player.categories ?? []).filter((name) => {
-      if (categories.includes(name)) return true;
-      ignoredCategories.add(name);
-      return false;
+      if (!categories.includes(name)) {
+        ignoredCategories.add(name);
+        return false;
+      }
+      if (age(name) < age(target)) {
+        playingDown.add(`${player.name}|${target}`);
+        return false;
+      }
+      return true;
     });
     const existing = registered.get(`${personKey(player.name)}|${target}`);
     if (existing) {
@@ -1046,6 +1057,12 @@ export function previewImport(
     if (problem) errors.push(`${player.name}: ${problem}.`);
   }
   reportBadCodes([...badCodes.values()], errors, notices);
+  if (playingDown.size > 0) {
+    const count = playingDown.size;
+    notices.unshift(
+      `${String(count)} ${count === 1 ? 'jugador marcado' : 'jugadores marcados'} con X en una categoría menor a la suya: no se ${count === 1 ? 'inscribe' : 'inscriben'} ahí (se juega en la categoría propia o en una mayor).`,
+    );
+  }
   if (ignoredCategories.size > 0) {
     notices.unshift(
       `${[...ignoredCategories].join(', ')}: no ${ignoredCategories.size === 1 ? 'es categoría' : 'son categorías'} de este torneo; esas X no se tienen en cuenta.`,
@@ -1109,6 +1126,19 @@ function reportBadCodes(
       `${listed}: ${rule}; escribe uno en su lugar o se importa${plural} sin código (la liga conserva su nombre).`,
     );
   }
+}
+
+/**
+ * How old a category of the sport is, by its place in the catalog (Sub 11 = 0 … Mayores): a
+ * category outside it counts as the oldest, so it never blocks anyone.
+ */
+function categoryAge(sport: string): (category: string) => number {
+  const sportId = catalog.findSport(sport)?.id;
+  const names = sportId === undefined ? [] : catalog.categoriesOfSport(sportId).map((c) => c.name);
+  return (category) => {
+    const index = names.indexOf(category);
+    return index === -1 ? names.length : index;
+  };
 }
 
 /** A person's name to compare: lowercase, without accents nor extra spaces. */

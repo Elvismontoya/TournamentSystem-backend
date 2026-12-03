@@ -19,13 +19,26 @@ import {
   type SetScore,
 } from '../domain/groupStage.ts';
 import type { BracketSlot, Entrant, KnockoutDraw, KnockoutMatch } from '../domain/knockout.ts';
-import { nameKey, type Gender, type Player } from '../domain/players.ts';
 import {
+  isPair,
+  nameKey,
+  PAIR_MODALITIES,
+  type Gender,
+  type Pair,
+  type PairModality,
+  type Participant,
+  type Player,
+} from '../domain/players.ts';
+import {
+  competitionKey,
   competitionsOf,
+  isDirectKnockout,
+  PLAYED_MODALITIES,
   scheduleKey,
   scopeOf,
   type CategoryStage,
   type Division,
+  type PlayedModality,
   type GivenCard,
   type MatchCard,
   type MatchCards,
@@ -48,6 +61,8 @@ const TABLES = [
   { name: 'delegaciones', key: ['id'] },
   { name: 'inscripciones', key: ['id'] },
   { name: 'inscripcion_categorias', key: ['inscripcion_id', 'categoria_id'] },
+  { name: 'parejas', key: ['id'] },
+  { name: 'pareja_integrantes', key: ['pareja_id', 'posicion'] },
   { name: 'grupos', key: ['id'] },
   { name: 'grupo_integrantes', key: ['grupo_id', 'posicion'] },
   { name: 'cuadros', key: ['competencia_id'] },
@@ -190,21 +205,25 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     tercer_puesto: settings.thirdPlaceMatch,
     minutos_partido: tournament.program.minutes.match,
     minutos_grupo: tournament.program.minutes.group,
+    ramas: settings.divisions,
   });
+  const modalityId = (name: string) =>
+    catalog.requireId(catalog.findModality(name), 'una modalidad', name);
   settings.modalities.forEach((name, index) => {
     put('torneo_modalidades', {
       torneo_id: torneoId,
-      modalidad_id: catalog.requireId(catalog.findModality(name), 'una modalidad', name),
+      modalidad_id: modalityId(name),
       orden: index,
     });
   });
 
   const competitions = competitionsOf(settings).map((competition, index) => {
-    const natural = `${String(categoryId(competition.category))}:${competition.division}`;
+    const natural = `${String(modalityId(competition.modality))}:${String(categoryId(competition.category))}:${competition.division}`;
     const id = idFor(ids, `c:${natural}`);
     put('competencias', {
       id,
       torneo_id: torneoId,
+      modalidad_id: modalityId(competition.modality),
       categoria_id: categoryId(competition.category),
       rama: competition.division,
       orden: index,
@@ -264,6 +283,32 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
         orden: order,
       });
     });
+  });
+
+  tournament.pairs.forEach((pair, index) => {
+    const modalidad = modalityId(pair.modality);
+    put('parejas', {
+      id: pair.id,
+      torneo_id: torneoId,
+      modalidad_id: modalidad,
+      categoria_id: categoryId(pair.category),
+      etiqueta: pair.label,
+      orden: index,
+    });
+    pair.members.forEach((member, position) => {
+      put('pareja_integrantes', {
+        pareja_id: pair.id,
+        modalidad_id: modalidad,
+        posicion: position + 1,
+        inscripcion_id: member.id,
+      });
+    });
+  });
+
+  /** The columns of a match's side: a player's or a pair's. */
+  const sideColumns = (side: 1 | 2, participant: Participant | null | undefined) => ({
+    [`lado_${String(side)}`]: participant && !isPair(participant) ? participant.id : null,
+    [`pareja_${String(side)}`]: participant && isPair(participant) ? participant.id : null,
   });
 
   /** A match: its row, its sets and cards, and what it has entered. */
@@ -355,8 +400,8 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
             ronda: null,
             posicion: matchIndex,
             numero: groupMatchNumber(counts, groupIndex, matchIndex),
-            lado_1: group.players[a]?.id ?? null,
-            lado_2: group.players[b]?.id ?? null,
+            ...sideColumns(1, group.players[a]),
+            ...sideColumns(2, group.players[b]),
             ...outcome(result),
           },
           result,
@@ -367,19 +412,22 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     });
 
     const { knockout } = stage;
-    if (!knockout || groups.length === 0) continue;
+    // Individual's bracket comes from the groups; doubles have no groups.
+    if (!knockout || (groups.length === 0 && !isDirectKnockout(competition))) continue;
     put('cuadros', {
       competencia_id: competition.id,
       tamano: knockout.size,
       avisos: knockout.warnings,
     });
     knockout.slots.forEach((slot, index) => {
+      const qualifier = slot.kind === 'qualifier' ? slot : null;
       put('cuadro_posiciones', {
         competencia_id: competition.id,
         posicion: index + 1,
-        tipo: slot.kind === 'bye' ? 'bye' : 'clasificado',
-        grupo_id: slot.kind === 'bye' ? null : (groupIds[slot.groupIndex] ?? null),
-        puesto: slot.kind === 'bye' ? null : slot.place,
+        tipo: slot.kind === 'entry' ? 'pareja' : slot.kind === 'bye' ? 'bye' : 'clasificado',
+        grupo_id: qualifier ? (groupIds[qualifier.groupIndex] ?? null) : null,
+        puesto: qualifier ? qualifier.place : null,
+        pareja_id: slot.kind === 'entry' ? slot.id : null,
       });
     });
     const scope = scopeOf(tournament, competition.key);
@@ -388,7 +436,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     const knockoutRules = { ...rules, setsPerMatch: settings.knockoutSetsPerMatch };
     const offset = sum(counts);
     const addKnockout = (match: KnockoutMatch, numero: number) => {
-      const side = (entrant: Entrant) => (entrant.kind === 'player' ? entrant.player.id : null);
+      const side = (entrant: Entrant) => (entrant.kind === 'player' ? entrant.player : null);
       const bye = match.entrants.some((entrant) => entrant.kind === 'bye');
       const key = `${String(match.round)}-${String(match.index)}`;
       const result = stage.knockoutResults[key];
@@ -402,8 +450,8 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
           ronda: match.round,
           posicion: match.index,
           numero,
-          lado_1: side(match.entrants[0]),
-          lado_2: side(match.entrants[1]),
+          ...sideColumns(1, side(match.entrants[0])),
+          ...sideColumns(2, side(match.entrants[1])),
           ...(bye
             ? { estado: 'bye', ganador: null }
             : match.playable
@@ -491,6 +539,7 @@ interface TournamentRow {
   tercer_puesto: boolean;
   minutos_partido: number;
   minutos_grupo: number;
+  ramas: Division[];
 }
 
 interface TournamentData {
@@ -498,6 +547,7 @@ interface TournamentData {
   modalidades: { modalidad_id: number }[];
   competencias: {
     id: string;
+    modalidad_id: number;
     categoria_id: number;
     rama: Division;
     codigo: string | null;
@@ -517,6 +567,13 @@ interface TournamentData {
     equipo: string | null;
   }[];
   inscripcion_categorias: { inscripcion_id: string; categoria_id: number }[];
+  parejas: {
+    id: string;
+    modalidad_id: number;
+    categoria_id: number;
+    etiqueta: string | null;
+  }[];
+  pareja_integrantes: { pareja_id: string; inscripcion_id: string }[];
   grupos: {
     id: string;
     competencia_id: string;
@@ -528,9 +585,10 @@ interface TournamentData {
   cuadros: { competencia_id: string; tamano: number; avisos: string[] }[];
   cuadro_posiciones: {
     competencia_id: string;
-    tipo: 'clasificado' | 'bye';
+    tipo: 'clasificado' | 'bye' | 'pareja';
     grupo_id: string | null;
     puesto: 1 | 2 | null;
+    pareja_id: string | null;
   }[];
   partidos: {
     id: string;
@@ -589,10 +647,10 @@ const TOURNAMENT_DATA = `SELECT
            fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin, lugar, mesas,
            tamano_grupo, clasificados_por_grupo, sembrado, puntuacion, sets_grupo, sets_llaves,
            puntos_set, margen_set, puntos_victoria, puntos_derrota, puntos_wo, tercer_puesto,
-           minutos_partido, minutos_grupo
+           minutos_partido, minutos_grupo, ramas
     FROM torneos WHERE id = $1) x) AS torneo,
   ${list('SELECT modalidad_id, orden FROM torneo_modalidades WHERE torneo_id = $1', 'x.orden')} AS modalidades,
-  ${list('SELECT id, categoria_id, rama, orden, codigo FROM competencias WHERE torneo_id = $1', 'x.orden')} AS competencias,
+  ${list('SELECT id, modalidad_id, categoria_id, rama, orden, codigo FROM competencias WHERE torneo_id = $1', 'x.orden')} AS competencias,
   ${list('SELECT id, nombre, clave, codigo FROM delegaciones WHERE torneo_id = $1', 'x.clave')} AS delegaciones,
   ${list(
     `SELECT id, numero, nombre, genero, ranking, delegacion_id, categoria_id, individual,
@@ -605,10 +663,16 @@ const TOURNAMENT_DATA = `SELECT
      JOIN inscripciones i ON i.id = r.inscripcion_id WHERE i.torneo_id = $1`,
     'x.inscripcion_id, x.orden',
   )} AS inscripcion_categorias,
+  ${list('SELECT id, modalidad_id, categoria_id, etiqueta, orden FROM parejas WHERE torneo_id = $1', 'x.orden')} AS parejas,
+  ${list(
+    `SELECT r.pareja_id, r.posicion, r.inscripcion_id FROM pareja_integrantes r
+     JOIN parejas p ON p.id = r.pareja_id WHERE p.torneo_id = $1`,
+    'x.pareja_id, x.posicion',
+  )} AS pareja_integrantes,
   ${list(`SELECT id, competencia_id, numero, nombre, orden_desempate FROM grupos WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.numero')} AS grupos,
   ${list(`SELECT grupo_id, posicion, inscripcion_id FROM grupo_integrantes WHERE ${OF_COMPETITIONS}`, 'x.grupo_id, x.posicion')} AS grupo_integrantes,
   ${list(`SELECT competencia_id, tamano, avisos FROM cuadros WHERE ${OF_COMPETITIONS}`, 'x.competencia_id')} AS cuadros,
-  ${list(`SELECT competencia_id, posicion, tipo, grupo_id, puesto FROM cuadro_posiciones WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.posicion')} AS cuadro_posiciones,
+  ${list(`SELECT competencia_id, posicion, tipo, grupo_id, puesto, pareja_id FROM cuadro_posiciones WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.posicion')} AS cuadro_posiciones,
   ${list(
     `SELECT id, competencia_id, fase, grupo_id, ronda, posicion, numero, con_resultado, sets_cargados,
             ausente, con_marcador, marcador_1, marcador_2, horario_manual, fecha::text AS fecha,
@@ -645,6 +709,20 @@ const groupBy = <T, K>(items: T[], keyOf: (item: T) => K): Map<K, T[]> => {
 
 const unique = <T>(values: T[]): T[] => [...new Set(values)];
 
+/** A competition's modality as read (only the played ones have competitions). */
+function playedModality(name: string): PlayedModality {
+  const found = PLAYED_MODALITIES.find((modality) => modality === name);
+  if (!found) throw new Error(`La modalidad «${name}» no tiene competencias.`);
+  return found;
+}
+
+/** A pair's modality as read. */
+function pairModality(name: string): PairModality {
+  const found = PAIR_MODALITIES.find((modality) => modality === name);
+  if (!found) throw new Error(`La modalidad «${name}» no se juega en parejas.`);
+  return found;
+}
+
 /** The Tournament put together from its rows (and the uuid of each row by its natural key). */
 function assemble(data: TournamentData): { tournament: Tournament; ids: Map<string, string> } {
   const ids = new Map<string, string>();
@@ -652,9 +730,16 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
 
   const competitions = data.competencias.map((competition) => {
     const category = catalog.categoryName(competition.categoria_id);
-    const natural = `${String(competition.categoria_id)}:${competition.rama}`;
+    const modality = playedModality(catalog.modalityName(competition.modalidad_id));
+    const natural = `${String(competition.modalidad_id)}:${String(competition.categoria_id)}:${competition.rama}`;
     ids.set(`c:${natural}`, competition.id);
-    return { ...competition, category, natural, key: `${category} · ${competition.rama}` };
+    return {
+      ...competition,
+      category,
+      modality,
+      natural,
+      key: competitionKey(modality, category, competition.rama),
+    };
   });
   const competitionById = new Map(competitions.map((competition) => [competition.id, competition]));
 
@@ -688,6 +773,27 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
   });
   const playerById = new Map(players.map((player) => [player.id, player]));
 
+  const membersOfPair = groupBy(data.pareja_integrantes, (member) => member.pareja_id);
+  const pairs = data.parejas.flatMap((entry): Pair[] => {
+    const members = (membersOfPair.get(entry.id) ?? []).flatMap((member) => {
+      const player = playerById.get(member.inscripcion_id);
+      return player ? [player] : [];
+    });
+    const first = members.at(0);
+    const second = members.at(1);
+    // A pair always has its two players (a pair missing one isn't read).
+    if (!first || !second) return [];
+    return [
+      {
+        id: entry.id,
+        modality: pairModality(catalog.modalityName(entry.modalidad_id)),
+        category: catalog.categoryName(entry.categoria_id),
+        label: entry.etiqueta,
+        members: [first, second],
+      },
+    ];
+  });
+
   const groupNumber = new Map(data.grupos.map((group) => [group.id, group.numero]));
   const membersOf = groupBy(data.grupo_integrantes, (member) => member.grupo_id);
   const groupsOf = groupBy(data.grupos, (group) => group.competencia_id);
@@ -718,15 +824,19 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
     const knockout: KnockoutDraw | null = bracket
       ? {
           size: bracket.tamano,
-          slots: (slotsOf.get(competition.id) ?? []).map((slot): BracketSlot =>
-            slot.tipo === 'bye' || slot.grupo_id === null || slot.puesto === null
-              ? { kind: 'bye' }
-              : {
-                  kind: 'qualifier',
-                  place: slot.puesto,
-                  groupIndex: (groupNumber.get(slot.grupo_id) ?? 1) - 1,
-                },
-          ),
+          slots: (slotsOf.get(competition.id) ?? []).map((slot): BracketSlot => {
+            if (slot.tipo === 'pareja' && slot.pareja_id !== null) {
+              return { kind: 'entry', id: slot.pareja_id };
+            }
+            if (slot.tipo === 'bye' || slot.grupo_id === null || slot.puesto === null) {
+              return { kind: 'bye' };
+            }
+            return {
+              kind: 'qualifier',
+              place: slot.puesto,
+              groupIndex: (groupNumber.get(slot.grupo_id) ?? 1) - 1,
+            };
+          }),
           warnings: bracket.avisos,
         }
       : null;
@@ -832,7 +942,7 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
       format: catalog.formatName(row.formato_id),
       modalities: data.modalidades.map((entry) => catalog.modalityName(entry.modalidad_id)),
       categories: unique(competitions.map((competition) => competition.category)),
-      divisions: unique(competitions.map((competition) => competition.rama)),
+      divisions: row.ramas,
       startDate: row.fecha_inicio,
       endDate: row.fecha_fin,
       location: row.lugar,
@@ -851,6 +961,7 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
       thirdPlaceMatch: row.tercer_puesto,
     },
     players,
+    pairs,
     stages,
     program: { days, minutes: { match: row.minutos_partido, group: row.minutos_grupo } },
     eventCodes,

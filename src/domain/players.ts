@@ -1,5 +1,6 @@
 // Players and registration rules: ranking order, free registration numbers (Nr.),
-// modalities and doubles/team codes. Pure functions: no UI, no database, no HTTP.
+// modalities and doubles/team codes, and the pairs of doubles (who plays a competition is a
+// participant: a player or a pair). Pure functions: no UI, no database, no HTTP.
 
 export type Gender = 'F' | 'M';
 
@@ -42,6 +43,56 @@ export interface Player {
   modalities: PlayerModalities;
 }
 
+/** Modalities played in pairs. */
+export const PAIR_MODALITIES = ['Dobles', 'Dobles mixtos'] as const;
+export type PairModality = (typeof PAIR_MODALITIES)[number];
+
+/**
+ * Two players of the tournament who play together in doubles or mixed doubles. They play one
+ * category: the older of the two players' own ones.
+ */
+export interface Pair {
+  id: string;
+  modality: PairModality;
+  category: string;
+  /** Its label in the federation's list ("DM1", "DX2"); null when made by hand. */
+  label: string | null;
+  members: [Player, Player];
+}
+
+/**
+ * Who plays a competition: a player (Individual) or a pair (Dobles, Dobles mixtos). The draw,
+ * the group tables and the bracket work on participants.
+ */
+export type Participant = Player | Pair;
+
+export function isPair(participant: Participant): participant is Pair {
+  return 'members' in participant;
+}
+
+/** The players of a participant: the player, or the pair's two. */
+export function playersOf(participant: Participant): Player[] {
+  return isPair(participant) ? participant.members : [participant];
+}
+
+/**
+ * Ranking used to seed and order: the player's, or the sum of the pair's two (null only when
+ * neither has one).
+ */
+export function rankingOf(participant: Participant): number | null {
+  const rankings = playersOf(participant)
+    .map((player) => player.ranking)
+    .filter((ranking): ranking is number => ranking !== null);
+  return rankings.length === 0 ? null : rankings.reduce((total, ranking) => total + ranking, 0);
+}
+
+/** "Ana Pérez", or "Ana Pérez / Eva Gil" for a pair. */
+export function participantName(participant: Participant): string {
+  return playersOf(participant)
+    .map((player) => player.name)
+    .join(' / ');
+}
+
 /** The categories a player plays in: the ones signed up for, or just their own. */
 export function categoriesOf(player: Pick<Player, 'category' | 'categories'>): string[] {
   if (player.categories && player.categories.length > 0) return player.categories;
@@ -73,9 +124,9 @@ export function individualPlayers(players: Player[]): Player[] {
   return players.filter((player) => player.modalities.individual);
 }
 
-/** Highest ranking first; players without ranking go last (keeping their order). */
-export function sortByRanking(players: Player[]): Player[] {
-  return players.toSorted((a, b) => (b.ranking ?? -1) - (a.ranking ?? -1));
+/** Highest ranking first; those without ranking go last (keeping their order). */
+export function sortByRanking<T extends Participant>(participants: T[]): T[] {
+  return participants.toSorted((a, b) => (rankingOf(b) ?? -1) - (rankingOf(a) ?? -1));
 }
 
 /** Written as a delegation, but meaning "none": these players never clash with anyone. */
@@ -106,10 +157,23 @@ export function delegationKey(player: Player): string {
   return NO_DELEGATION.has(key) ? '' : key;
 }
 
-/** Two players of the same (real) delegation. */
-export function sameDelegation(a: Player, b: Player): boolean {
-  const key = delegationKey(a);
-  return key !== '' && key === delegationKey(b);
+/**
+ * The (real) delegations a participant represents, each once, as written on its first player:
+ * one for a player, one or two for a pair (two players of different leagues).
+ */
+export function delegationsOf(participant: Participant): { key: string; name: string }[] {
+  const seen = new Map<string, string>();
+  for (const player of playersOf(participant)) {
+    const key = delegationKey(player);
+    if (key !== '' && !seen.has(key)) seen.set(key, player.delegation.trim());
+  }
+  return [...seen].map(([key, name]) => ({ key, name }));
+}
+
+/** Two participants share a (real) delegation: a pair clashes through either of its players. */
+export function sameDelegation(a: Participant, b: Participant): boolean {
+  const keys = new Set(delegationsOf(b).map(({ key }) => key));
+  return delegationsOf(a).some(({ key }) => keys.has(key));
 }
 
 /**

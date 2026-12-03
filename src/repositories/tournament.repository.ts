@@ -63,7 +63,7 @@ export interface TournamentListing {
   sportId: number;
   formatId: number;
   modalityIds: number[];
-  /** Category of each competition, in order (repeated once per division). */
+  /** Category of each competition, in order (repeated once per division and modality). */
   categoryIds: number[];
   startDate: string | null;
   registered: number;
