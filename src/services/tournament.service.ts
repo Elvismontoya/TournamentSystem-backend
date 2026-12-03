@@ -25,12 +25,16 @@ import {
   type Scoring,
 } from '../domain/groupStage.ts';
 import {
+  drawDirectKnockout,
   drawKnockout,
+  drawWarnings,
   isFixedSeedPosition,
   isFixedSeedSlot,
   knockoutMatchKey,
   moveSlot,
+  slotKey,
   type BracketSlot,
+  type KnockoutDraw,
 } from '../domain/knockout.ts';
 import { pairGenderProblem, pairsFromLabels, type LabeledPair } from '../domain/pairs.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
@@ -67,6 +71,8 @@ import {
   DEFAULT_PROGRAM_MINUTES,
   DIVISIONS,
   INDIVIDUAL,
+  isDirectKnockout,
+  type Competition,
   MATCH_CARDS,
   scheduleKey,
   type GivenCard,
@@ -114,12 +120,15 @@ function save(tournament: Tournament): TournamentView {
 function loadScope(
   tournamentId: string,
   category: string,
-): { tournament: Tournament; scope: CategoryScope } {
+): { tournament: Tournament; scope: CategoryScope; competition: Competition } {
   const tournament = load(tournamentId);
-  if (!competitionsOf(tournament.settings).some((competition) => competition.key === category)) {
+  const competition = competitionsOf(tournament.settings).find(
+    (candidate) => candidate.key === category,
+  );
+  if (!competition) {
     throw new HttpError(404, `El torneo no tiene la competencia «${category}».`);
   }
-  return { tournament, scope: scopeOf(tournament, category) };
+  return { tournament, scope: scopeOf(tournament, category), competition };
 }
 
 function saveScope(tournament: Tournament, scope: CategoryScope): TournamentView {
@@ -311,7 +320,7 @@ function checkedSettings(
   }
   if (
     qualifiersPerGroup !== current.qualifiersPerGroup &&
-    anyCategory(tournament, knockoutStarted)
+    anyCategory(tournament, (scope) => scope.groups !== null && knockoutStarted(scope))
   ) {
     throw new HttpError(
       409,
@@ -533,8 +542,10 @@ export function updateSettings(tournamentId: string, update: SettingsUpdate): To
     if (settings.knockoutSetsPerMatch !== previous.knockoutSetsPerMatch) {
       scope.knockoutResults = {};
     }
-    // The bracket is drawn for a number of qualifiers: a new number needs a new draw.
-    if (settings.qualifiersPerGroup !== previous.qualifiersPerGroup) {
+    // The bracket is drawn for a number of qualifiers: a new number needs a new draw (a
+    // bracket without groups, of pairs, stays).
+    const fromGroups = scope.knockout?.slots.some((slot) => slot.kind === 'qualifier') ?? false;
+    if (settings.qualifiersPerGroup !== previous.qualifiersPerGroup && fromGroups) {
       scope.knockout = null;
       scope.knockoutResults = {};
     }
@@ -1591,7 +1602,7 @@ export function removePair(tournamentId: string, pairId: string): TournamentView
   if (drawn !== null) {
     throw new HttpError(
       409,
-      `La pareja ${participantName(pair)} ya está en la llave de ${drawn}: no se puede separar (sí cambiar a uno de sus jugadores).`,
+      `La pareja ${participantName(pair)} ya está en la llave de ${drawn}: para separarla, primero borra el sorteo de la llave (o cambia a uno de sus jugadores).`,
     );
   }
   tournament.pairs = tournament.pairs.filter((candidate) => candidate !== pair);
@@ -1637,7 +1648,10 @@ export function drawTournamentGroups(
   category: string,
   groupSize: number,
 ): TournamentView {
-  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  const { tournament: owner, scope: tournament, competition } = loadScope(tournamentId, category);
+  if (isDirectKnockout(competition)) {
+    throw new HttpError(409, 'En dobles no hay grupos: las parejas van directo a la llave.');
+  }
   validateGroupSize(groupSize);
   requireGroupStageOpen(tournament);
   // Only the individual event is drawn for now.
@@ -1956,8 +1970,32 @@ function requireGroupsFinished(tournament: CategoryScope, groups: Group[]): void
   });
 }
 
+/** A new (or no) bracket: its results, schedule and cards go (the group matches keep theirs). */
+function resetKnockout(scope: CategoryScope, knockout: KnockoutDraw | null): void {
+  scope.knockout = knockout;
+  scope.knockoutResults = {};
+  scope.schedule = Object.fromEntries(
+    Object.entries(scope.schedule).filter(([key]) => !key.startsWith('k:')),
+  );
+  scope.cards = Object.fromEntries(
+    Object.entries(scope.cards).filter(([key]) => !key.startsWith('k:')),
+  );
+}
+
 export function drawTournamentKnockout(tournamentId: string, category: string): TournamentView {
-  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  const { tournament: owner, scope: tournament, competition } = loadScope(tournamentId, category);
+  if (isDirectKnockout(competition)) {
+    // Doubles: the pairs go straight into the bracket (seeded by the sum of their rankings).
+    requireKnockoutNotStarted(tournament);
+    if (tournament.pairs.length < 2) {
+      throw new HttpError(409, 'Se necesitan al menos 2 parejas para sortear la llave.');
+    }
+    resetKnockout(
+      tournament,
+      drawDirectKnockout(tournament.pairs, Math.random, tournament.settings.seeded),
+    );
+    return saveScope(owner, tournament);
+  }
   const groups = requireGroups(tournament);
   if (groups.length === 1) {
     throw new HttpError(
@@ -1969,21 +2007,72 @@ export function drawTournamentKnockout(tournamentId: string, category: string): 
   requireGroupsFinished(tournament, groups);
   // Qualifiers are kept apart from their delegation: group winners as far apart as their
   // seed positions allow, runners-up out of first-round matches with it.
-  tournament.knockout = drawKnockout(
-    groups.length,
-    Math.random,
-    slotPlayerOf(tournament),
-    tournament.settings.qualifiersPerGroup,
-  );
-  tournament.knockoutResults = {};
-  // A new bracket: its matches are scheduled again (the group matches keep theirs).
-  tournament.schedule = Object.fromEntries(
-    Object.entries(tournament.schedule).filter(([key]) => !key.startsWith('k:')),
-  );
-  tournament.cards = Object.fromEntries(
-    Object.entries(tournament.cards).filter(([key]) => !key.startsWith('k:')),
+  resetKnockout(
+    tournament,
+    drawKnockout(
+      groups.length,
+      Math.random,
+      slotPlayerOf(tournament),
+      tournament.settings.qualifiersPerGroup,
+    ),
   );
   return saveScope(owner, tournament);
+}
+
+/**
+ * Deletes the bracket's draw while it has no results (e.g. to separate a pair in it, or to
+ * draw it again later). The groups stay as they are.
+ */
+export function deleteKnockoutDraw(tournamentId: string, category: string): TournamentView {
+  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  if (!tournament.knockout) throw new HttpError(409, 'La llave no está sorteada.');
+  requireKnockoutNotStarted(tournament);
+  resetKnockout(tournament, null);
+  return saveScope(owner, tournament);
+}
+
+/**
+ * Hand edit of a bracket without groups: a pair (or a bye) goes to a position, swapping with
+ * whoever is there. A pair not in the bracket yet (formed after the draw) can take a bye's
+ * place. Seeds 1 and 2 (top and bottom) stay, when the draw is seeded.
+ */
+function moveDirectSlot(
+  scope: CategoryScope,
+  knockout: KnockoutDraw,
+  position: number,
+  slot: BracketSlot,
+): KnockoutDraw {
+  if (slot.kind === 'qualifier') {
+    throw new HttpError(400, 'Esta llave no tiene grupos: mueve parejas o byes.');
+  }
+  if (scope.settings.seeded && isFixedSeedPosition(knockout.size, position)) {
+    throw new HttpError(409, 'Las siembras 1 y 2 (arriba y abajo del cuadro) no se pueden mover.');
+  }
+  if (slot.kind === 'bye') {
+    if (!knockout.slots.some((candidate) => candidate.kind === 'bye')) {
+      throw new HttpError(400, 'Este cuadro no tiene byes.');
+    }
+    return moveSlot(knockout, position, slot);
+  }
+  if (!scope.pairs.some((pair) => pair.id === slot.id)) {
+    throw new HttpError(400, 'Esa pareja no juega esta competencia.');
+  }
+  const from = knockout.slots.findIndex((candidate) => slotKey(candidate) === slotKey(slot));
+  if (scope.settings.seeded && from !== -1 && isFixedSeedPosition(knockout.size, from + 1)) {
+    throw new HttpError(409, 'Las siembras 1 y 2 (arriba y abajo del cuadro) no se pueden mover.');
+  }
+  if (from !== -1) return moveSlot(knockout, position, slot);
+  // Not in the bracket yet: only onto a bye.
+  if (knockout.slots[position - 1]?.kind !== 'bye') {
+    throw new HttpError(
+      409,
+      'Esa pareja no está en la llave: ubícala en una posición con bye (o vuelve a sortear).',
+    );
+  }
+  const slots = knockout.slots.map((candidate, index) =>
+    index === position - 1 ? slot : candidate,
+  );
+  return { ...knockout, slots, warnings: drawWarnings(slots) };
 }
 
 export function moveKnockoutSlot(
@@ -1992,13 +2081,25 @@ export function moveKnockoutSlot(
   position: number,
   slot: BracketSlot,
 ): TournamentView {
-  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
-  const groups = requireGroups(tournament);
+  const { tournament: owner, scope: tournament, competition } = loadScope(tournamentId, category);
   const { knockout } = tournament;
+  if (isDirectKnockout(competition)) {
+    if (!knockout) throw new HttpError(409, 'Primero sortea la llave.');
+    requireKnockoutNotStarted(tournament);
+    if (!Number.isInteger(position) || position < 1 || position > knockout.size) {
+      throw new HttpError(404, 'Posición fuera del cuadro.');
+    }
+    tournament.knockout = moveDirectSlot(tournament, knockout, position, slot);
+    return saveScope(owner, tournament);
+  }
+  const groups = requireGroups(tournament);
   if (!knockout) throw new HttpError(409, 'Primero sortea o arma las llaves.');
   requireKnockoutNotStarted(tournament);
   if (!Number.isInteger(position) || position < 1 || position > knockout.size) {
     throw new HttpError(404, 'Posición fuera del cuadro.');
+  }
+  if (slot.kind === 'entry') {
+    throw new HttpError(400, 'Esta llave se arma con los clasificados de los grupos.');
   }
   if (slot.kind === 'qualifier') {
     if (

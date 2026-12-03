@@ -1,7 +1,6 @@
 // Pairs of doubles and mixed doubles through the API: formed from the federation's labels
-// (DB, DX) on import, by hand, changed and separated. Dobles and Dobles mixtos aren't available
-// in the catalog yet, so this test's database turns them on before the app starts.
-// Run with: npm test
+// (DB, DX) on import, by hand, changed and separated; and their bracket, drawn straight
+// (no groups). Run with: npm test
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -18,11 +17,6 @@ let close: () => Promise<void> = () => Promise.resolve();
 before(async () => {
   process.env.ACCOUNTS = JSON.stringify([OWNER]);
   const database = await testDatabase();
-  await database.transaction((sql) =>
-    sql.query(
-      "UPDATE modalidades SET disponible = true WHERE nombre IN ('Dobles', 'Dobles mixtos')",
-    ),
-  );
   const app = await startTestApp(database);
   api = app.api;
   db = database;
@@ -233,6 +227,169 @@ describe('Parejas de dobles y mixtos', () => {
     assert.equal(removed.status, 200);
     view = removed.data as unknown as ViewData;
     assert.deepEqual(view.pairs.map(names), ['Ana / Carlos']);
+  });
+});
+
+describe('Llave de dobles (sin grupos)', () => {
+  const id = '/llave-de-dobles';
+  const stage = `${id}/categorias/${encodeURIComponent('Dobles · Mayores · Masculino')}`;
+  interface Slot {
+    kind: string;
+    id?: string;
+  }
+  interface Entrant {
+    kind: string;
+    player?: PairData;
+  }
+  interface CompetitionData {
+    name: string;
+    seedIds: string[];
+    withoutBracket: PairData[];
+    knockout: {
+      size: number;
+      slots: Slot[];
+      rounds: { entrants: Entrant[]; playable: boolean }[][];
+      champion: PairData | null;
+    } | null;
+  }
+  const doubles = (data: Record<string, unknown>) => {
+    const found = (data.categories as CompetitionData[]).find(
+      (competition) => competition.name === 'Dobles · Mayores · Masculino',
+    );
+    assert.ok(found);
+    return found;
+  };
+  const pairNamed = (data: Record<string, unknown>, label: string) => {
+    const found = (data.pairs as PairData[]).find((pair) => pair.label === label);
+    assert.ok(found, `no hay pareja ${label}`);
+    return found;
+  };
+  let data: Record<string, unknown> = {};
+
+  it('las parejas van directo a la llave: siembra por la suma, bye para la mejor', async () => {
+    const created = await request('POST', '', {
+      ...settings,
+      name: 'Llave de dobles',
+      modalities: ['Dobles'],
+      categories: ['Mayores'],
+      divisions: ['Masculino'],
+      scoring: 'sets',
+    });
+    assert.equal(created.status, 201);
+    const rows = [
+      ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'DB', 'CATEG', 'RANKING'],
+      ['Uno', 'ANDES', 'M', '', 'DM1', 'Mayores', '500'],
+      ['Dos', 'ANDES', 'M', '', 'DM1', 'Mayores', '400'],
+      ['Tres', 'BELLO', 'M', '', 'DM1', 'Mayores', '300'],
+      ['Cuatro', 'BELLO', 'M', '', 'DM1', 'Mayores', '200'],
+      ['Cinco', 'CALDAS', 'M', '', 'DM1', 'Mayores', '100'],
+      ['Seis', 'CALDAS', 'M', '', 'DM1', 'Mayores', '50'],
+      // Without a partner in the list.
+      ['Suplente', 'CALDAS', 'M', '', 'DM9', 'Mayores', '10'],
+      ['Libre', 'DABEIBA', 'M', '', 'DM1', 'Mayores', '0'],
+      ['Otro', 'ENVIGADO', 'M', '', 'DM1', 'Mayores', '0'],
+    ];
+    const imported = await request('POST', `${id}/participantes/importar`, { rows });
+    assert.equal(imported.status, 201);
+    data = imported.data.view as Record<string, unknown>;
+    assert.equal((data.pairs as PairData[]).length, 3);
+
+    const groups = await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
+    assert.equal(groups.status, 409);
+    assert.match(String(groups.data.error), /no hay grupos/);
+
+    const drawn = await request('POST', `${stage}/llaves/sorteo`);
+    assert.equal(drawn.status, 200);
+    data = drawn.data;
+    const { knockout, seedIds } = doubles(data);
+    const andes = pairNamed(data, 'DM1').id;
+    assert.ok(knockout);
+    assert.equal(knockout.size, 4);
+    // ANDES (900) on top with the bye; BELLO (500) at the bottom; CALDAS (150) in between.
+    assert.deepEqual(
+      knockout.slots.map((slot) => slot.kind),
+      ['entry', 'bye', 'entry', 'entry'],
+    );
+    assert.equal(knockout.slots[0]?.id, andes);
+    assert.equal(seedIds[0], andes);
+    assert.equal(seedIds.length, 2);
+  });
+
+  it('una pareja armada después del sorteo queda fuera hasta ocupar un bye', async () => {
+    const libre = playerNamed(data as unknown as ViewData, 'Libre').id;
+    const otro = playerNamed(data as unknown as ViewData, 'Otro').id;
+    const created = await request('POST', `${id}/parejas`, {
+      modality: 'Dobles',
+      playerIds: [libre, otro],
+    });
+    assert.equal(created.status, 201);
+    const late = (created.data.added as PairData).id;
+    assert.deepEqual(
+      doubles(created.data.view as Record<string, unknown>).withoutBracket.map((pair) => pair.id),
+      [late],
+    );
+    const slot = { kind: 'entry', id: late };
+    // Seed 1's place can't be taken; the bye's can.
+    assert.equal((await request('PUT', `${stage}/llaves/posiciones/1`, { slot })).status, 409);
+    assert.equal((await request('PUT', `${stage}/llaves/posiciones/3`, { slot })).status, 409);
+    const placed = await request('PUT', `${stage}/llaves/posiciones/2`, { slot });
+    assert.equal(placed.status, 200);
+    data = placed.data;
+    assert.deepEqual(doubles(data).withoutBracket, []);
+    assert.equal(doubles(data).knockout?.slots[1]?.id, late);
+  });
+
+  it('en la llave: se cambia un integrante, no se separa sin borrar el sorteo', async () => {
+    const caldas = (data.pairs as PairData[]).find((pair) =>
+      pair.members.some((member) => member.name === 'Cinco'),
+    );
+    assert.ok(caldas);
+    const separated = await request('DELETE', `${id}/parejas/${caldas.id}`);
+    assert.equal(separated.status, 409);
+    assert.match(String(separated.data.error), /borra el sorteo de la llave/);
+
+    const suplente = playerNamed(data as unknown as ViewData, 'Suplente').id;
+    const cinco = playerNamed(data as unknown as ViewData, 'Cinco').id;
+    const replaced = await request('PUT', `${id}/parejas/${caldas.id}`, {
+      playerIds: [cinco, suplente],
+    });
+    assert.equal(replaced.status, 200);
+    // Seis is out of the pair now: he can be removed.
+    const removed = await request(
+      'DELETE',
+      `${id}/participantes/${playerNamed(data as unknown as ViewData, 'Seis').id}`,
+    );
+    assert.equal(removed.status, 200);
+    // Cinco is in a pair in the bracket: replace him first.
+    const blocked = await request('DELETE', `${id}/participantes/${cinco}`);
+    assert.equal(blocked.status, 409);
+  });
+
+  it('se juega hasta la campeona; con resultados no se borra el sorteo', async () => {
+    // Drawn again from scratch: 4 pairs, no byes.
+    assert.equal((await request('DELETE', `${stage}/llaves/sorteo`)).status, 200);
+    const drawn = await request('POST', `${stage}/llaves/sorteo`);
+    assert.equal(drawn.status, 200);
+    assert.deepEqual(
+      doubles(drawn.data).knockout?.slots.map((slot) => slot.kind),
+      ['entry', 'entry', 'entry', 'entry'],
+    );
+    const score = async (round: number, match: number) => {
+      const url = `${stage}/llaves/rondas/${String(round)}/partidos/${String(match)}/marcador`;
+      assert.equal((await request('PUT', url, { side: 0, value: 3 })).status, 200);
+      return request('PUT', url, { side: 1, value: 1 });
+    };
+    await score(0, 0);
+    await score(0, 1);
+    const final = await score(1, 0);
+    const champion = doubles(final.data).knockout?.champion;
+    const top = doubles(drawn.data).knockout?.slots[0]?.id;
+    assert.equal(champion?.id, top);
+
+    // Read again from the database: same champion.
+    const again = await request('GET', id);
+    assert.equal(doubles(again.data).knockout?.champion?.id, top);
+    assert.equal((await request('DELETE', `${stage}/llaves/sorteo`)).status, 409);
   });
 });
 

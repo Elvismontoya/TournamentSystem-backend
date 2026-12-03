@@ -45,6 +45,11 @@ the partners, and two players of the same delegation, category and label are a p
 delegations or two categories) are made by hand and play the older category. Once a pair is
 in its bracket, only a player can be replaced (kept in `eventos`).
 
+A doubles bracket is drawn with its pairs (`POST /llaves/sorteo` on the competition): the best
+by the sum of both rankings are seeded (1 at the top, 2 at the bottom, 3-4 in the middle…; a
+quarter of the bracket), the byes go against the best seeds, and pairs of the same delegation
+meet as late as possible. A slot is then `{ kind: 'entry', id }` (the pair's id).
+
 Each request is one transaction (`src/db/context.ts`): the tournament in the URL is read from
 its tables (locked when the request changes it), the services apply the rules of `domain/` to
 it, and before the answer goes out only the rows that changed are written
@@ -90,6 +95,7 @@ the `GET`), with everything already computed.
 | PUT    | `/grupos/:groupIndex/partidos/:matchIndex/sets/:setIndex` | `{ side: 0 \| 1, value }`                 |
 | PUT    | `/grupos/:groupIndex/partidos/:matchIndex/wo`             | `{ absent: 0 \| 1 \| null }`              |
 | POST   | `/llaves/sorteo`                                          | —                                         |
+| DELETE | `/llaves/sorteo`                                          | — (only without results)                  |
 | PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                |
 
 Plus `GET /api/health`: `{ status: 'ok', database: 'ok' }` once the database answers a query,

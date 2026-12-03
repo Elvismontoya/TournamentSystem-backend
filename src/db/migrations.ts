@@ -528,10 +528,16 @@ CREATE INDEX partidos_pareja_1 ON partidos (pareja_1);
 CREATE INDEX partidos_pareja_2 ON partidos (pareja_2);
 `;
 
+/** Doubles and mixed doubles can be chosen: their pairs and brackets are ready. */
+const DOUBLES_AVAILABLE = `
+UPDATE modalidades SET disponible = true WHERE codigo IN ('dobles', 'dobles-mixtos');
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
   { version: 3, name: 'modalidades y parejas', sql: PAIRS },
+  { version: 4, name: 'dobles y mixtos disponibles', sql: DOUBLES_AVAILABLE },
 ];
 
 /** What the migrations need from the database. */

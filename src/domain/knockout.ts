@@ -11,7 +11,7 @@ import {
   type MatchSummary,
   type Results,
 } from './groupStage.ts';
-import { sameDelegation, type Participant } from './players.ts';
+import { sameDelegation, sortByRanking, type Participant } from './players.ts';
 
 /**
  * What occupies a bracket position: a group qualifier (1st or 2nd of a group), a participant
@@ -90,56 +90,67 @@ export type SlotPlayer = (slot: QualifierSlot) => Participant | null;
 export type EntryOf = (id: string) => Participant | null;
 
 /**
- * Positions (1-based, by group) of the group winners: winner of group 1 at the top, group 2
- * at the bottom, and each next tier (groups 3-4, 5-8, 9-16…) drawn into its seed positions.
- * Winners of the same delegation are kept as far apart as the tiers allow: each goes where
- * it would meet a teammate (another winner of its delegation) as late as possible, so the
- * winners of groups 3 and 4 go to the half without their teammate of group 1 or 2, the next
- * tier to another quarter… Without teammates (or unknown players) the draw is random.
+ * Positions (1-based, by seed) of `count` seeds: seed 1 at the top, seed 2 at the bottom, and
+ * each next tier (seeds 3-4, 5-8, 9-16…) drawn into its seed positions. Seeds of the same
+ * delegation are kept as far apart as the tiers allow: each goes where it would meet a
+ * teammate (another seed of its delegation) as late as possible, so seeds 3 and 4 go to the
+ * half without their teammate of seed 1 or 2, the next tier to another quarter… Without
+ * teammates (or unknown participants, `seedOf` null) the draw is random.
  */
+function placeSeeds(
+  size: number,
+  count: number,
+  random: () => number,
+  seedOf: (seed: number) => Participant | null,
+): number[] {
+  const positions: number[] = [];
+  /** Placed seeds of the same delegation as a seed. */
+  const teammates = (seed: number) => {
+    const participant = seedOf(seed);
+    if (!participant) return [];
+    return positions.flatMap((position, other) => {
+      const rival = seedOf(other);
+      return rival && sameDelegation(participant, rival) ? [position] : [];
+    });
+  };
+  /** How late a seed would meet a teammate from `position` (higher is better). */
+  const separation = (seed: number, position: number) =>
+    Math.min(size, ...teammates(seed).map((other) => meetingRound(position - 1, other - 1)));
+
+  let next = 0;
+  for (const tier of seedTiers(size)) {
+    if (next >= count) break;
+    const seeds = Array.from(
+      { length: Math.min(tier.length, count - next) },
+      (_, index) => next + index,
+    );
+    next += seeds.length;
+    const free = shuffle(tier, random);
+    // Those with more teammates already placed choose first.
+    const order = seeds.toSorted((a, b) => teammates(b).length - teammates(a).length);
+    for (const seed of order) {
+      let best = 0;
+      free.forEach((position, index) => {
+        if (separation(seed, position) > separation(seed, free[best] ?? position)) {
+          best = index;
+        }
+      });
+      positions[seed] = free.splice(best, 1).at(0) ?? 1;
+    }
+  }
+  return positions;
+}
+
+/** The group winners are the seeds, by group number (winner of group 1 = seed 1). */
 function placeGroupWinners(
   size: number,
   groupCount: number,
   random: () => number,
   playerOf: SlotPlayer,
 ): number[] {
-  const positions: number[] = [];
-  const winnerOf = (groupIndex: number) => playerOf({ kind: 'qualifier', place: 1, groupIndex });
-  /** Placed winners of the same delegation as a group's winner. */
-  const teammates = (groupIndex: number) => {
-    const winner = winnerOf(groupIndex);
-    if (!winner) return [];
-    return positions.flatMap((position, other) => {
-      const rival = winnerOf(other);
-      return rival && sameDelegation(winner, rival) ? [position] : [];
-    });
-  };
-  /** How late a group's winner would meet a teammate from `position` (higher is better). */
-  const separation = (groupIndex: number, position: number) =>
-    Math.min(size, ...teammates(groupIndex).map((other) => meetingRound(position - 1, other - 1)));
-
-  let next = 0;
-  for (const tier of seedTiers(size)) {
-    if (next >= groupCount) break;
-    const groups = Array.from(
-      { length: Math.min(tier.length, groupCount - next) },
-      (_, index) => next + index,
-    );
-    next += groups.length;
-    const free = shuffle(tier, random);
-    // Those with more teammates already placed choose first.
-    const order = groups.toSorted((a, b) => teammates(b).length - teammates(a).length);
-    for (const groupIndex of order) {
-      let best = 0;
-      free.forEach((position, index) => {
-        if (separation(groupIndex, position) > separation(groupIndex, free[best] ?? position)) {
-          best = index;
-        }
-      });
-      positions[groupIndex] = free.splice(best, 1).at(0) ?? 1;
-    }
-  }
-  return positions;
+  return placeSeeds(size, groupCount, random, (groupIndex) =>
+    playerOf({ kind: 'qualifier', place: 1, groupIndex }),
+  );
 }
 
 /** Position (0-based) of the first-round opponent of `index`. */
@@ -231,6 +242,96 @@ export function drawKnockout(
     slots[position - 1] = slot;
   }
   separateDelegations(slots, half, playerOf);
+
+  const filled = slots.map((slot): BracketSlot => slot ?? { kind: 'bye' });
+  return { size, slots: filled, warnings: drawWarnings(filled) };
+}
+
+/**
+ * Seeds of a bracket without groups: a quarter of the bracket (4 in 16, 8 in 32, 16 in 64), at
+ * least 2, never more than the participants.
+ */
+export function seedCountFor(participants: number): number {
+  return Math.min(participants, Math.max(2, bracketSize(participants) / 4));
+}
+
+/**
+ * Draws a bracket without groups (doubles, mixed doubles): the participants go straight into
+ * it. With `seeded`, the best by ranking (a pair's is the sum of both) are the seeds: 1 at the
+ * top, 2 at the bottom, 3-4 drawn into the middle, 5-8 into the quarter boundaries…, kept apart
+ * from their delegation as the tiers allow. The byes go against the seeds in order (then
+ * spread over the next seed positions), so nobody plays a bye against a bye. The rest are
+ * drawn into the free positions, each where it would meet its own delegation (any of a pair's
+ * two) as late as possible.
+ */
+export function drawDirectKnockout(
+  participants: Participant[],
+  random: () => number = Math.random,
+  seeded = true,
+): KnockoutDraw {
+  const size = bracketSize(participants.length);
+  const order = seeded ? sortByRanking(participants) : shuffle(participants, random);
+  const seedCount = seeded ? seedCountFor(participants.length) : 0;
+  const slots = Array.from({ length: size }, (): BracketSlot | null => null);
+  const holders = Array.from({ length: size }, (): Participant | null => null);
+  const place = (participant: Participant, position: number) => {
+    slots[position - 1] = { kind: 'entry', id: participant.id };
+    holders[position - 1] = participant;
+  };
+
+  const seedAt = placeSeeds(size, seedCount, random, (seed) => order.at(seed) ?? null);
+  seedAt.forEach((position, seed) => {
+    const participant = order.at(seed);
+    if (participant) place(participant, position);
+  });
+
+  // Byes: against the seeds in order, then against the next seed positions (each tier drawn).
+  // A position given a bye opponent is kept for a participant.
+  const kept = new Set(seedAt);
+  const targets = [
+    ...seedAt,
+    ...seedTiers(size)
+      .flatMap((tier) => shuffle(tier, random))
+      .filter((position) => !kept.has(position)),
+  ];
+  let byes = size - participants.length;
+  for (const position of targets) {
+    if (byes === 0) break;
+    const opponent = opponentIndex(position - 1);
+    if (slots[position - 1]?.kind === 'bye' || slots[opponent] !== null || kept.has(opponent + 1)) {
+      continue;
+    }
+    slots[opponent] = { kind: 'bye' };
+    kept.add(position);
+    byes--;
+  }
+
+  // The rest: the biggest delegations first (the hardest to keep apart), each in the free
+  // position where it would meet its own delegation as late as possible.
+  const rest = shuffle(order.slice(seedCount), random);
+  const teamSize = (participant: Participant) =>
+    order.filter((other) => sameDelegation(participant, other)).length;
+  const free = shuffle(
+    slots.flatMap((slot, index) => (slot === null ? [index + 1] : [])),
+    random,
+  );
+  const separation = (participant: Participant, position: number) =>
+    Math.min(
+      size,
+      ...holders.flatMap((holder, index) =>
+        holder && sameDelegation(participant, holder) ? [meetingRound(position - 1, index)] : [],
+      ),
+    );
+  for (const participant of rest.toSorted((a, b) => teamSize(b) - teamSize(a))) {
+    let best = 0;
+    free.forEach((position, index) => {
+      if (separation(participant, position) > separation(participant, free[best] ?? position)) {
+        best = index;
+      }
+    });
+    const position = free.splice(best, 1).at(0);
+    if (position !== undefined) place(participant, position);
+  }
 
   const filled = slots.map((slot): BracketSlot => slot ?? { kind: 'bye' });
   return { size, slots: filled, warnings: drawWarnings(filled) };

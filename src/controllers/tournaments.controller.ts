@@ -343,11 +343,17 @@ function slotOf(value: unknown): BracketSlot {
     if (place !== 1 && place !== 2) throw new HttpError(400, '«slot.place» debe ser 1 o 2.');
     return { kind: 'qualifier', place, groupIndex: int(data.groupIndex, 'slot.groupIndex') };
   }
+  // A pair, in a bracket without groups.
+  if (data.kind === 'entry') return { kind: 'entry', id: str(data.id, 'slot.id') };
   throw new HttpError(
     400,
-    '«slot» debe ser { kind: "qualifier", place, groupIndex } o { kind: "bye" }.',
+    '«slot» debe ser { kind: "qualifier", place, groupIndex }, { kind: "entry", id } o { kind: "bye" }.',
   );
 }
+
+export const deleteKnockoutDraw: RequestHandler = (request, response) => {
+  response.json(service.deleteKnockoutDraw(id(request), category(request)));
+};
 
 export const updateKnockoutSet: RequestHandler = (request, response) => {
   const data = body(request);

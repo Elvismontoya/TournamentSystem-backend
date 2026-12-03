@@ -33,6 +33,7 @@ import {
   nextMatchOf,
   playKnockout,
   roundName,
+  seedCountFor,
   type Entrant,
   type KnockoutDraw,
   type KnockoutMatch,
@@ -51,6 +52,7 @@ import { finalRanking, knockoutFinished, type RankingEntry } from '../domain/ran
 import {
   allScopes,
   competitionsOf,
+  isDirectKnockout,
   scheduleKey,
   scopeOf,
   type CategoryScope,
@@ -218,7 +220,15 @@ export interface CategoryView {
   registered: number;
   /** Pairs of this competition (none in Individual). */
   pairs: Pair[];
-  /** Seeded players (top of the ranking, one per group), in seed order. */
+  /**
+   * Pairs formed after the bracket was drawn: they aren't in it (until it is drawn again, or
+   * one is put on a bye by hand). Empty before the draw and in Individual.
+   */
+  withoutBracket: Pair[];
+  /**
+   * Seeds, in seed order: top of the ranking, one per group (Individual); in doubles, the
+   * best pairs by the sum of their rankings (a quarter of the bracket, at least 2).
+   */
   seedIds: string[];
   groupStage: GroupStageView | null;
   knockout: KnockoutView | null;
@@ -552,6 +562,21 @@ function seedsOf(tournament: CategoryScope): Player[] {
   return groups.flatMap((group) => group.players.slice(0, 1));
 }
 
+/** Pairs of the competition in its bracket (all of them before the draw). */
+function pairsInBracket(scope: CategoryScope): Pair[] {
+  const { knockout } = scope;
+  if (!knockout) return scope.pairs;
+  const ids = new Set(knockout.slots.flatMap((slot) => (slot.kind === 'entry' ? [slot.id] : [])));
+  return scope.pairs.filter((pair) => ids.has(pair.id));
+}
+
+/** Seeds of a bracket without groups: the best pairs in it by ranking, if seeding is on. */
+function directSeeds(scope: CategoryScope): Pair[] {
+  if (!scope.settings.seeded) return [];
+  const pairs = pairsInBracket(scope);
+  return sortByRanking(pairs).slice(0, seedCountFor(pairs.length));
+}
+
 function categoryView(
   scope: CategoryScope,
   competition: Competition,
@@ -560,6 +585,8 @@ function categoryView(
   const ranking = rankingOf(scope);
   const knockout = isSingleGroup(scope) ? null : knockoutOf(scope, plan);
   const singleGroup = isSingleGroup(scope);
+  const direct = isDirectKnockout(competition);
+  const inBracket = new Set(pairsInBracket(scope));
   return {
     name: competition.key,
     modality: competition.modality,
@@ -567,7 +594,8 @@ function categoryView(
     division: competition.division,
     registered: scope.players.length + scope.pairs.length,
     pairs: scope.pairs,
-    seedIds: seedsOf(scope).map((player) => player.id),
+    withoutBracket: scope.pairs.filter((pair) => !inBracket.has(pair)),
+    seedIds: (direct ? directSeeds(scope) : seedsOf(scope)).map((seed) => seed.id),
     groupStage: groupStageOf(scope, plan),
     knockout,
     ranking,

@@ -417,7 +417,7 @@ describe('Esquema y mantenimiento', () => {
         [men, group, luis, juan],
       );
 
-      assert.deepEqual(await migrate(migrationClient(old)), [3]);
+      assert.deepEqual(await migrate(migrationClient(old)), [3, 4]);
 
       const [converted] = await query<{ ramas: string; modalidades: string[] }>(
         `SELECT t.ramas::text AS ramas,

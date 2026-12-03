@@ -20,6 +20,7 @@ import {
   type SetScore,
 } from '../src/domain/groupStage.ts';
 import {
+  drawDirectKnockout,
   drawKnockout,
   knockoutMatchKey,
   moveSlot,
@@ -729,6 +730,63 @@ describe('parejas', () => {
     assert.equal(sameDelegation(mixed, venecia), false);
     // A player against a pair: also through either of its players.
     assert.equal(sameDelegation(of('JERICÓ', 7, null), mixed), true);
+  });
+
+  it('llave directa: siembra por la suma del ranking y los byes van contra los mejores', () => {
+    const pairs = [
+      pair('c', of('C', 5, 100), of('C', 6, 100)),
+      pair('a', of('A', 1, 500), of('A', 2, 500)),
+      pair('e', of('E', 9, 10), of('E', 10, 10)),
+      pair('b', of('B', 3, 300), of('B', 4, 300)),
+      pair('d', of('D', 7, 50), of('D', 8, 50)),
+    ];
+    const draw = drawDirectKnockout(pairs);
+    assert.equal(draw.size, 8);
+    const at = (position: number) => draw.slots[position - 1];
+    // Seed 1 at the top, seed 2 at the bottom, each with a bye (3 byes: the 3rd faces a pair
+    // of the middle tier).
+    assert.deepEqual(at(1), { kind: 'entry', id: 'a' });
+    assert.deepEqual(at(2), { kind: 'bye' });
+    assert.deepEqual(at(8), { kind: 'entry', id: 'b' });
+    assert.deepEqual(at(7), { kind: 'bye' });
+    assert.equal(draw.slots.filter((slot) => slot.kind === 'bye').length, 3);
+    assert.deepEqual(
+      draw.slots.flatMap((slot) => (slot.kind === 'entry' ? [slot.id] : [])).toSorted(),
+      ['a', 'b', 'c', 'd', 'e'],
+    );
+    assert.deepEqual(draw.warnings, []);
+  });
+
+  it('llave directa: los de la misma delegación se cruzan lo más tarde posible', () => {
+    const pairs = [
+      pair('a1', of('A', 1, 400), of('A', 2, 400)),
+      pair('b1', of('B', 3, 300), of('B', 4, 300)),
+      pair('a2', of('A', 5, 200), of('A', 6, 200)),
+      pair('b2', of('B', 7, 100), of('B', 8, 100)),
+    ];
+    for (let draw = 0; draw < 20; draw++) {
+      const { slots } = drawDirectKnockout(pairs);
+      // a2 goes to the half of b1 (it meets a1 only in the final), b2 to a1's.
+      assert.deepEqual(
+        slots.map((slot) => (slot.kind === 'entry' ? slot.id : 'bye')),
+        ['a1', 'b2', 'a2', 'b1'],
+      );
+    }
+  });
+
+  it('llave directa sin siembra: todos una vez, y nunca bye contra bye', () => {
+    for (let count = 2; count <= 20; count++) {
+      const pairs = Array.from({ length: count }, (_, index) =>
+        pair(`p${String(index)}`, of(`L${String(index % 3)}`, index * 2, null), of('X', 0, null)),
+      );
+      for (const seeded of [true, false]) {
+        const draw = drawDirectKnockout(pairs, Math.random, seeded);
+        const ids = draw.slots.flatMap((slot) => (slot.kind === 'entry' ? [slot.id] : []));
+        assert.equal(new Set(ids).size, count);
+        assert.equal(ids.length, count);
+        assert.deepEqual(draw.warnings, []);
+      }
+    }
   });
 
   it('dobles: dos del mismo género; mixtos: un hombre y una mujer', () => {

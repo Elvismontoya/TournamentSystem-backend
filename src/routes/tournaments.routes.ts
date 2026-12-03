@@ -77,6 +77,7 @@ tournamentsRouter.put(`${stage}/tarjetas`, owner, controller.setMatchCards);
 
 // Knockout
 tournamentsRouter.post(`${stage}/llaves/sorteo`, owner, controller.drawKnockout);
+tournamentsRouter.delete(`${stage}/llaves/sorteo`, owner, controller.deleteKnockoutDraw);
 tournamentsRouter.put(`${stage}/llaves/posiciones/:position`, owner, controller.moveKnockoutSlot);
 tournamentsRouter.put(
   `${stage}/llaves/rondas/:round/partidos/:matchIndex/sets/:setIndex`,
