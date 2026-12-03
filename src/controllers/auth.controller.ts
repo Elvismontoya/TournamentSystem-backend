@@ -5,15 +5,17 @@ import { publicUser } from '../models/user.ts';
 import * as auth from '../services/auth.service.ts';
 import { body, bool, str } from './parse.ts';
 
-export const login: RequestHandler = (request, response) => {
+export const login: RequestHandler = async (request, response) => {
   const data = body(request);
   const remember = data.remember === undefined ? false : bool(data.remember, 'remember');
-  response.json(auth.login(str(data.email, 'email'), str(data.password, 'password'), remember));
+  response.json(
+    await auth.login(str(data.email, 'email'), str(data.password, 'password'), remember),
+  );
 };
 
-export const logout: RequestHandler = (_request, response) => {
+export const logout: RequestHandler = async (_request, response) => {
   const { token } = response.locals;
-  if (token) auth.logout(token);
+  if (token) await auth.logout(token);
   response.sendStatus(204);
 };
 

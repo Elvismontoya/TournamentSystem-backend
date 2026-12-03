@@ -3,12 +3,12 @@
 // from there. Run with: npm test
 
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import type { Mail } from '../src/services/mail.service.ts';
+import { startTestApp } from './testApp.ts';
 
 let api = '';
-let close: () => void = () => undefined;
+let close: () => Promise<void> = () => Promise.resolve();
 let outbox: Mail[] = [];
 
 async function call(method: string, path: string, body?: unknown, token?: string) {
@@ -41,14 +41,15 @@ before(async () => {
   ]);
   process.env.APP_URL = 'http://app.test';
   ({ outbox } = await import('../src/services/mail.service.ts'));
-  const { createApp } = await import('../src/app.ts');
-  const server = createApp().listen(0);
-  await new Promise((resolve) => server.once('listening', resolve));
-  api = `http://localhost:${String((server.address() as AddressInfo).port)}/api`;
-  close = () => server.close();
+  const app = await startTestApp();
+  api = app.api;
+  close = async () => {
+    await app.stop();
+    await app.db.close();
+  };
 });
-after(() => {
-  close();
+after(async () => {
+  await close();
 });
 
 const ANA = { name: '  Ana   Pérez ', email: 'Ana@Club.test', password: 'clave-de-ana' };

@@ -1,7 +1,6 @@
 // Logging in and out. A session is a random token the frontend sends back in the
-// Authorization header ("Bearer …"); only its hash is kept (session.repository.ts, saved in
-// the database when there is one) and it expires after a while: 12 hours, or 30 days with
-// "Recordarme".
+// Authorization header ("Bearer …"); only its hash is kept (sesiones) and it expires after a
+// while: 12 hours, or 30 days with "Recordarme".
 
 import { randomBytes } from 'node:crypto';
 import { HttpError } from '../httpError.ts';
@@ -26,8 +25,12 @@ export interface LoginResult {
 /** Error code of an account whose email isn't confirmed yet (the frontend offers a new link). */
 export const UNCONFIRMED_EMAIL = 'correo-sin-confirmar';
 
-export function login(email: string, password: string, remember: boolean): LoginResult {
-  const user = findUserByEmail(email);
+export async function login(
+  email: string,
+  password: string,
+  remember: boolean,
+): Promise<LoginResult> {
+  const user = await findUserByEmail(email);
   // The same answer for an unknown email and a wrong password: it doesn't tell which.
   if (!user || !passwordMatches(password, user.passwordHash)) {
     throw new HttpError(401, 'Correo o contraseña incorrectos.');
@@ -45,9 +48,9 @@ export function login(email: string, password: string, remember: boolean): Login
 }
 
 /** A new session for the account (logged in). */
-export function startSession(user: User, remember: boolean): LoginResult {
+export async function startSession(user: User, remember: boolean): Promise<LoginResult> {
   const token = randomBytes(32).toString('hex');
-  saveSession({
+  await saveSession({
     tokenHash: tokenHash(token),
     userId: user.id,
     expires: Date.now() + (remember ? LONG_SESSION : SHORT_SESSION),
@@ -55,17 +58,17 @@ export function startSession(user: User, remember: boolean): LoginResult {
   return { token, user: publicUser(user) };
 }
 
-export function logout(token: string): void {
-  deleteSession(tokenHash(token));
+export async function logout(token: string): Promise<void> {
+  await deleteSession(tokenHash(token));
 }
 
 /** The account of a session, or undefined if the token is unknown or expired. */
-export function sessionUser(token: string): User | undefined {
+export async function sessionUser(token: string): Promise<User | undefined> {
   const hash = tokenHash(token);
-  const session = findSession(hash);
+  const session = await findSession(hash);
   if (!session) return undefined;
   if (session.expires < Date.now()) {
-    deleteSession(hash);
+    await deleteSession(hash);
     return undefined;
   }
   return findUser(session.userId);

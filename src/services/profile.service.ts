@@ -9,7 +9,7 @@ import {
   deleteSessionsOf,
   tokenHash,
 } from '../repositories/session.repository.ts';
-import { listTournaments } from '../repositories/tournament.repository.ts';
+import { tournamentsOf } from '../repositories/tournament.repository.ts';
 import { hashPassword, passwordMatches, saveUser } from '../repositories/user.repository.ts';
 import { checkedName, checkedPassword } from './account.service.ts';
 import { tournamentView } from './tournament.view.ts';
@@ -32,8 +32,8 @@ export interface Profile {
   summary: ProfileSummary;
 }
 
-export function profile(user: User): Profile {
-  const tournaments = listTournaments(user.id).map(tournamentView);
+export async function profile(user: User): Promise<Profile> {
+  const tournaments = (await tournamentsOf(user.id)).map(tournamentView);
   const competitions = tournaments.flatMap((tournament) => tournament.categories);
   return {
     user: publicUser(user),
@@ -52,15 +52,15 @@ export function profile(user: User): Profile {
           sum + (competition.groupStage?.played ?? 0) + (competition.knockout?.played ?? 0),
         0,
       ),
-      sessions: countSessionsOf(user.id),
+      sessions: await countSessionsOf(user.id),
     },
   };
 }
 
 /** Renames the account. */
-export function rename(user: User, name: string): PublicUser {
+export async function rename(user: User, name: string): Promise<PublicUser> {
   user.name = checkedName(name);
-  saveUser(user);
+  await saveUser(user);
   return publicUser(user);
 }
 
@@ -68,12 +68,12 @@ export function rename(user: User, name: string): PublicUser {
  * Changes the password: the current one must be right. Every other session is closed (whoever
  * had the account open elsewhere must log in with the new one); this one goes on.
  */
-export function changePassword(
+export async function changePassword(
   user: User,
   token: string,
   current: string,
   password: string,
-): { closed: number } {
+): Promise<{ closed: number }> {
   if (!passwordMatches(current, user.passwordHash)) {
     throw new HttpError(400, 'La contraseña actual no es correcta.');
   }
@@ -82,11 +82,11 @@ export function changePassword(
     throw new HttpError(400, 'La contraseña nueva debe ser distinta de la actual.');
   }
   user.passwordHash = hashPassword(checked);
-  saveUser(user);
-  return { closed: deleteSessionsOf(user.id, tokenHash(token)) };
+  await saveUser(user);
+  return { closed: await deleteSessionsOf(user.id, tokenHash(token)) };
 }
 
 /** Logs the account out of every other device. */
-export function logoutOthers(user: User, token: string): { closed: number } {
-  return { closed: deleteSessionsOf(user.id, tokenHash(token)) };
+export async function logoutOthers(user: User, token: string): Promise<{ closed: number }> {
+  return { closed: await deleteSessionsOf(user.id, tokenHash(token)) };
 }

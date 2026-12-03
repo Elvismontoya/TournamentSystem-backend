@@ -15,22 +15,22 @@ export const register: RequestHandler = async (request, response) => {
     .json({ message: `Te enviamos un enlace a ${email.trim()} para confirmar tu correo.` });
 };
 
-export const verify: RequestHandler = (request, response) => {
-  response.json(account.verifyEmail(str(body(request).token, 'token')));
+export const verify: RequestHandler = async (request, response) => {
+  response.json(await account.verifyEmail(str(body(request).token, 'token')));
 };
 
-export const resendVerification: RequestHandler = (request, response) => {
-  account.resendVerification(str(body(request).email, 'email'));
+export const resendVerification: RequestHandler = async (request, response) => {
+  await account.resendVerification(str(body(request).email, 'email'));
   response.json({ message: SENT_IF_EXISTS });
 };
 
-export const requestPasswordReset: RequestHandler = (request, response) => {
-  account.requestPasswordReset(str(body(request).email, 'email'));
+export const requestPasswordReset: RequestHandler = async (request, response) => {
+  await account.requestPasswordReset(str(body(request).email, 'email'));
   response.json({ message: SENT_IF_EXISTS });
 };
 
-export const resetPassword: RequestHandler = (request, response) => {
+export const resetPassword: RequestHandler = async (request, response) => {
   const data = body(request);
-  account.resetPassword(str(data.token, 'token'), str(data.password, 'password'));
+  await account.resetPassword(str(data.token, 'token'), str(data.password, 'password'));
   response.json({ message: 'Listo: tu contraseña cambió. Inicia sesión con la nueva.' });
 };

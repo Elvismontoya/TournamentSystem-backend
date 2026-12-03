@@ -4,7 +4,7 @@
 // except signing up with one already confirmed.
 
 import { randomBytes } from 'node:crypto';
-import type { AccountToken } from '../db/store.ts';
+import { afterCommit, keepChanges } from '../db/context.ts';
 import { HttpError } from '../httpError.ts';
 import type { User } from '../models/user.ts';
 import {
@@ -12,6 +12,7 @@ import {
   deleteAccountTokensOf,
   findAccountToken,
   saveAccountToken,
+  type AccountToken,
 } from '../repositories/accountToken.repository.ts';
 import { deleteSessionsOf, tokenHash } from '../repositories/session.repository.ts';
 import {
@@ -22,7 +23,7 @@ import {
   saveUser,
 } from '../repositories/user.repository.ts';
 import { startSession, type LoginResult } from './auth.service.ts';
-import { appUrl, linkMail, sendMail } from './mail.service.ts';
+import { appUrl, linkMail, sendMail, type Mail } from './mail.service.ts';
 
 const HOUR = 60 * 60 * 1000;
 /** How long the links last. */
@@ -59,10 +60,10 @@ export function checkedPassword(password: string): string {
 }
 
 /** A new one-time link for the account (replacing the earlier ones of that kind): its token. */
-function newLink(user: User, kind: AccountToken['kind']): string {
-  deleteAccountTokensOf(user.id, kind);
+async function newLink(user: User, kind: AccountToken['kind']): Promise<string> {
+  await deleteAccountTokensOf(user.id, kind);
   const token = randomBytes(32).toString('hex');
-  saveAccountToken({
+  await saveAccountToken({
     tokenHash: tokenHash(token),
     userId: user.id,
     kind,
@@ -72,12 +73,14 @@ function newLink(user: User, kind: AccountToken['kind']): string {
 }
 
 /** The account of a valid link of that kind (it is used up later, when the step is done). */
-function linkAccount(token: string, kind: AccountToken['kind']): { user: User; hash: string } {
+async function linkAccount(
+  token: string,
+  kind: AccountToken['kind'],
+): Promise<{ user: User; hash: string }> {
   const hash = tokenHash(token);
-  const link = findAccountToken(hash);
-  const user = link ? findUser(link.userId) : undefined;
+  const link = await findAccountToken(hash);
+  const user = link ? await findUser(link.userId) : undefined;
   if (!link || link.kind !== kind || link.expires < Date.now() || !user) {
-    if (link && link.expires < Date.now()) deleteAccountToken(hash);
     throw new HttpError(
       400,
       kind === 'verify'
@@ -88,28 +91,31 @@ function linkAccount(token: string, kind: AccountToken['kind']): { user: User; h
   return { user, hash };
 }
 
-function verificationMail(user: User): Promise<void> {
-  const token = newLink(user, 'verify');
-  return sendMail(
-    linkMail(
-      user.email,
-      'Confirma tu correo · Tournament System',
-      [
-        `Hola, ${user.name}:`,
-        'Confirma tu correo para empezar a crear y organizar tus torneos.',
-        `El enlace vence en ${String(LINK_HOURS.verify)} horas.`,
-      ],
-      'Confirmar mi correo',
-      `${appUrl()}/verificar?token=${token}`,
-    ),
+/** The email with a new link to confirm the account's email (the link is saved now). */
+async function verificationMail(user: User): Promise<Mail> {
+  const token = await newLink(user, 'verify');
+  return linkMail(
+    user.email,
+    'Confirma tu correo · Tournament System',
+    [
+      `Hola, ${user.name}:`,
+      'Confirma tu correo para empezar a crear y organizar tus torneos.',
+      `El enlace vence en ${String(LINK_HOURS.verify)} horas.`,
+    ],
+    'Confirmar mi correo',
+    `${appUrl()}/verificar?token=${token}`,
   );
 }
 
-/** Sends a mail without making the answer wait (and without telling, by the delay, whether
- * the email has an account): a failure is only logged. */
-function sendLater(sending: () => Promise<void>): void {
-  void sending().catch((error: unknown) => {
-    console.error('No se pudo enviar un correo:', error);
+/**
+ * Sends a mail once its link is saved (after the commit), without making the answer wait
+ * (nor telling, by the delay, whether the email has an account): a failure is only logged.
+ */
+function sendLater(mail: Mail): void {
+  afterCommit(() => {
+    void sendMail(mail).catch((error: unknown) => {
+      console.error('No se pudo enviar un correo:', error);
+    });
   });
 }
 
@@ -123,24 +129,27 @@ export async function register(name: string, email: string, password: string): P
     email: checkedEmail(email),
     passwordHash: hashPassword(checkedPassword(password)),
   };
-  const existing = findUserByEmail(account.email);
+  const existing = await findUserByEmail(account.email);
   if (existing?.verified) {
     throw new HttpError(
       409,
       'Ya hay una cuenta con ese correo: inicia sesión o recupera tu contraseña.',
     );
   }
-  const user = existing
-    ? (() => {
-        Object.assign(existing, account);
-        saveUser(existing);
-        return existing;
-      })()
-    : createUser({ ...account, verified: false });
+  let user: User;
+  if (existing) {
+    user = Object.assign(existing, account);
+    await saveUser(user);
+  } else {
+    user = await createUser({ ...account, verified: false });
+  }
+  const mail = await verificationMail(user);
   try {
-    await verificationMail(user);
+    await sendMail(mail);
   } catch (error) {
     console.error('No se pudo enviar el correo de confirmación:', error);
+    // The account and its link stay, though the answer is an error: another link can be asked.
+    keepChanges();
     throw new HttpError(
       502,
       'La cuenta quedó creada, pero no pudimos enviarte el correo: pide otro desde «Iniciar sesión».',
@@ -149,54 +158,52 @@ export async function register(name: string, email: string, password: string): P
 }
 
 /** Sends a new confirmation link, if the email has an account still to confirm. */
-export function resendVerification(email: string): void {
-  const user = findUserByEmail(email);
-  if (user && !user.verified) sendLater(() => verificationMail(user));
+export async function resendVerification(email: string): Promise<void> {
+  const user = await findUserByEmail(email);
+  if (user && !user.verified) sendLater(await verificationMail(user));
 }
 
 /** Confirms the email of the link's account and logs it in. */
-export function verifyEmail(token: string): LoginResult {
-  const { user, hash } = linkAccount(token, 'verify');
-  deleteAccountToken(hash);
+export async function verifyEmail(token: string): Promise<LoginResult> {
+  const { user, hash } = await linkAccount(token, 'verify');
+  await deleteAccountToken(hash);
   if (!user.verified) {
     user.verified = true;
-    saveUser(user);
+    await saveUser(user);
   }
   return startSession(user, false);
 }
 
 /** Sends a link to choose a new password, if the email has an account. */
-export function requestPasswordReset(email: string): void {
-  const user = findUserByEmail(email);
+export async function requestPasswordReset(email: string): Promise<void> {
+  const user = await findUserByEmail(email);
   if (!user) return;
-  sendLater(() => {
-    const token = newLink(user, 'reset');
-    return sendMail(
-      linkMail(
-        user.email,
-        'Cambia tu contraseña · Tournament System',
-        [
-          `Hola, ${user.name}:`,
-          'Pediste cambiar la contraseña de tu cuenta. Si no fuiste tú, ignora este correo.',
-          `El enlace vence en ${String(LINK_HOURS.reset)} hora.`,
-        ],
-        'Elegir una contraseña nueva',
-        `${appUrl()}/restablecer?token=${token}`,
-      ),
-    );
-  });
+  const token = await newLink(user, 'reset');
+  sendLater(
+    linkMail(
+      user.email,
+      'Cambia tu contraseña · Tournament System',
+      [
+        `Hola, ${user.name}:`,
+        'Pediste cambiar la contraseña de tu cuenta. Si no fuiste tú, ignora este correo.',
+        `El enlace vence en ${String(LINK_HOURS.reset)} hora.`,
+      ],
+      'Elegir una contraseña nueva',
+      `${appUrl()}/restablecer?token=${token}`,
+    ),
+  );
 }
 
 /**
  * Sets the new password of the link's account, and logs it out everywhere (whoever had it
  * open can't go on). The email is confirmed too: the link reached it.
  */
-export function resetPassword(token: string, password: string): void {
+export async function resetPassword(token: string, password: string): Promise<void> {
   const checked = checkedPassword(password);
-  const { user } = linkAccount(token, 'reset');
+  const { user } = await linkAccount(token, 'reset');
   user.passwordHash = hashPassword(checked);
   user.verified = true;
-  saveUser(user);
-  deleteAccountTokensOf(user.id, 'reset');
-  deleteSessionsOf(user.id);
+  await saveUser(user);
+  await deleteAccountTokensOf(user.id, 'reset');
+  await deleteSessionsOf(user.id);
 }

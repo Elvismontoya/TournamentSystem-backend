@@ -3,6 +3,7 @@
 // in the URL. Seeing or changing a tournament needs both.
 
 import type { RequestHandler, Response } from 'express';
+import { currentWork } from '../db/context.ts';
 import { HttpError } from '../httpError.ts';
 import type { User } from '../models/user.ts';
 import { findTournament } from '../repositories/tournament.repository.ts';
@@ -26,12 +27,14 @@ function bearerToken(header: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
-export const authenticate: RequestHandler = (request, response, next) => {
+export const authenticate: RequestHandler = async (request, response, next) => {
   const token = bearerToken(request.headers.authorization);
-  const user = token ? sessionUser(token) : undefined;
+  const user = token ? await sessionUser(token) : undefined;
   if (token && user) {
     response.locals.user = user;
     response.locals.token = token;
+    // Who made each change (the audit trail).
+    currentWork().userId = user.id;
   }
   next();
 };

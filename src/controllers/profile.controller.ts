@@ -7,20 +7,20 @@ import { body, str } from './parse.ts';
 /** The session's token (after requireAuth there is one). */
 const sessionToken = (locals: { token?: string }) => locals.token ?? '';
 
-export const show: RequestHandler = (_request, response) => {
-  response.json(profile.profile(currentUser(response)));
+export const show: RequestHandler = async (_request, response) => {
+  response.json(await profile.profile(currentUser(response)));
 };
 
 /** { name } */
-export const rename: RequestHandler = (request, response) => {
-  response.json(profile.rename(currentUser(response), str(body(request).name, 'name')));
+export const rename: RequestHandler = async (request, response) => {
+  response.json(await profile.rename(currentUser(response), str(body(request).name, 'name')));
 };
 
 /** { current, password } */
-export const changePassword: RequestHandler = (request, response) => {
+export const changePassword: RequestHandler = async (request, response) => {
   const data = body(request);
   response.json(
-    profile.changePassword(
+    await profile.changePassword(
       currentUser(response),
       sessionToken(response.locals),
       str(data.current, 'current'),
@@ -29,6 +29,6 @@ export const changePassword: RequestHandler = (request, response) => {
   );
 };
 
-export const logoutOthers: RequestHandler = (_request, response) => {
-  response.json(profile.logoutOthers(currentUser(response), sessionToken(response.locals)));
+export const logoutOthers: RequestHandler = async (_request, response) => {
+  response.json(await profile.logoutOthers(currentUser(response), sessionToken(response.locals)));
 };

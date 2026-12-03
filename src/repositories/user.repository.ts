@@ -1,14 +1,10 @@
-// Accounts storage: in memory, and written to the database when there is one (db/setup.ts).
-// Accounts come from the sign-up form, or are the fixed ones (data/accounts.ts), created the
-// first time they are needed; with a database, created or updated over the saved ones (same
-// email).
+// Accounts, in the usuarios table. They come from the sign-up form, or are the fixed ones
+// (data/accounts.ts), created or updated on start (same email).
 
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { accountSeeds } from '../data/accounts.ts';
-import { persist } from '../db/persistence.ts';
+import { sql } from '../db/context.ts';
 import type { User } from '../models/user.ts';
-
-let users: Map<string, User> | null = null;
 
 /** "salt:hash" of a password (scrypt). */
 export function hashPassword(password: string): string {
@@ -24,30 +20,59 @@ export function passwordMatches(password: string, saved: string): boolean {
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-/** A new account's id: random, so ids never repeat across restarts or servers. */
-const newUserId = () => `u_${randomBytes(8).toString('hex')}`;
+const COLUMNS =
+  'id, nombre AS name, email, password_hash AS "passwordHash", verificado AS verified';
+
+async function one(where: string, value: string): Promise<User | undefined> {
+  const users = await sql().query<User>(`SELECT ${COLUMNS} FROM usuarios WHERE ${where}`, [value]);
+  return users.at(0);
+}
+
+export const findUser = (id: string) => one('id = $1::uuid', id);
+
+export const findUserByEmail = (email: string) => one('email = $1', email.trim().toLowerCase());
+
+/** A new account (from the sign-up form): gets its id and is saved. */
+export async function createUser(account: Omit<User, 'id'>): Promise<User> {
+  const user: User = { id: randomUUID(), ...account };
+  await sql().query(
+    `INSERT INTO usuarios (id, nombre, email, password_hash, verificado)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [user.id, user.name, user.email, user.passwordHash, user.verified],
+  );
+  return user;
+}
+
+/** Saves an account's changes (name, password, email confirmed). */
+export async function saveUser(user: User): Promise<void> {
+  await sql().query(
+    `UPDATE usuarios SET nombre = $2, email = $3, password_hash = $4, verificado = $5
+     WHERE id = $1`,
+    [user.id, user.name, user.email, user.passwordHash, user.verified],
+  );
+}
 
 /**
- * Creates the fixed accounts missing in `saved` (by email) and updates the ones whose name or
- * password changed in ACCOUNTS; `makeId` gives the new ones their id. Returns the changed ones.
+ * Creates the fixed accounts (ACCOUNTS) that don't exist yet, by email, and updates the ones
+ * whose name or password changed there. A fixed account's email is the organizer's own: it
+ * doesn't need confirming. Returns the first one (the example tournament's owner).
  */
-function applySeeds(saved: Map<string, User>, makeId: (index: number) => string): User[] {
-  const changed: User[] = [];
-  accountSeeds().forEach(({ name, email, password }, index) => {
-    const wanted = email.trim().toLowerCase();
-    const existing = [...saved.values()].find((user) => user.email === wanted);
+export async function seedAccounts(): Promise<User> {
+  const seeded: User[] = [];
+  for (const { name, email, password } of accountSeeds()) {
+    const existing = await findUserByEmail(email);
     if (!existing) {
-      // A fixed account's email is the organizer's own: no need to confirm it.
-      const user: User = {
-        id: makeId(index),
-        name: name.trim(),
-        email: wanted,
-        passwordHash: hashPassword(password),
-        verified: true,
-      };
-      saved.set(user.id, user);
-      changed.push(user);
-    } else if (
+      seeded.push(
+        await createUser({
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          passwordHash: hashPassword(password),
+          verified: true,
+        }),
+      );
+      continue;
+    }
+    if (
       existing.name !== name.trim() ||
       !existing.verified ||
       !passwordMatches(password, existing.passwordHash)
@@ -55,56 +80,11 @@ function applySeeds(saved: Map<string, User>, makeId: (index: number) => string)
       existing.name = name.trim();
       existing.passwordHash = hashPassword(password);
       existing.verified = true;
-      changed.push(existing);
+      await saveUser(existing);
     }
-  });
-  return changed;
-}
-
-/** Every account by id (in memory only: the fixed ones, created on first use). */
-function all(): Map<string, User> {
-  if (!users) {
-    users = new Map();
-    // Short ids in memory (u1, u2…), as there is nothing else to clash with.
-    applySeeds(users, (index) => `u${String(index + 1)}`);
+    seeded.push(existing);
   }
-  return users;
-}
-
-/** Replaces the accounts with the saved ones and adds or updates the fixed accounts. */
-export function replaceUsers(saved: User[]): void {
-  users = new Map(saved.map((user) => [user.id, user]));
-  for (const user of applySeeds(users, newUserId)) {
-    persist((store) => store.saveUser(user));
-  }
-}
-
-/** A new account (from the sign-up form): gets its id and is saved. */
-export function createUser(account: Omit<User, 'id'>): User {
-  const user: User = { id: newUserId(), ...account };
-  all().set(user.id, user);
-  persist((store) => store.saveUser(user));
-  return user;
-}
-
-/** Saves an account's changes (name, password, email confirmed). */
-export function saveUser(user: User): void {
-  all().set(user.id, user);
-  persist((store) => store.saveUser(user));
-}
-
-export function findUser(id: string): User | undefined {
-  return all().get(id);
-}
-
-export function findUserByEmail(email: string): User | undefined {
-  const wanted = email.trim().toLowerCase();
-  return [...all().values()].find((user) => user.email === wanted);
-}
-
-/** The first account: owner of the example tournament. */
-export function firstUser(): User {
-  const first = [...all().values()].at(0);
+  const first = seeded.at(0);
   if (!first) throw new Error('No hay cuentas de organizador.');
   return first;
 }
