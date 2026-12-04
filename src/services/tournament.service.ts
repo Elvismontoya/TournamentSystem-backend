@@ -9,6 +9,7 @@ import {
   DEFAULT_RULES,
   drawGroups,
   emptySets,
+  ENCOUNTER_GAMES,
   groupCountFor,
   locatePlayer,
   matchCount,
@@ -18,11 +19,13 @@ import {
   pairingsFor,
   replaceGroupPlayers,
   setsToWin,
+  summarizeMatch,
   type Group,
   type GroupRules,
   type MatchResult,
   type Results,
   type Scoring,
+  type TeamLineup,
 } from '../domain/groupStage.ts';
 import {
   drawDirectKnockout,
@@ -34,6 +37,7 @@ import {
   moveSlot,
   slotKey,
   type BracketSlot,
+  type Entrant,
   type KnockoutDraw,
 } from '../domain/knockout.ts';
 import { pairGenderProblem, pairsFromLabels, type LabeledPair } from '../domain/pairs.ts';
@@ -43,22 +47,38 @@ import {
   categoriesOf,
   delegationCodeConflict,
   delegationCodeOf,
-  individualPlayers,
   INDIVIDUAL_ONLY,
+  isTeam,
   MAX_CODE_LENGTH,
   nameKey,
   nextFreeBib,
   PAIR_MODALITIES,
   participantName,
   sortByRanking,
+  TEAM_MODALITY,
   withOwnCategory,
   type Gender,
   type NewPlayer,
   type Pair,
   type PairModality,
+  type Participant,
   type Player,
   type PlayerModalities,
+  type Team,
 } from '../domain/players.ts';
+import {
+  DEFAULT_TEAM_SYSTEM,
+  doublesProblem,
+  encounterPlayers,
+  isTeamSystem,
+  lineupProblem,
+  TEAM_SYSTEM_NAME,
+  teamProblem,
+  teamsFromLabels,
+  teamSize,
+  type LabeledTeam,
+  type TeamSystem,
+} from '../domain/teams.ts';
 import { HttpError } from '../httpError.ts';
 import {
   allScopes,
@@ -66,12 +86,18 @@ import {
   competitionKey,
   competitionOfPair,
   competitionOfPlayer,
+  competitionOfTeam,
   competitionsOf,
   competitionsOfPlayer,
   DEFAULT_PROGRAM_MINUTES,
   DIVISIONS,
+  gameCardKey,
+  groupEntrants,
   INDIVIDUAL,
   isDirectKnockout,
+  nameTeams,
+  teamDivisions,
+  teamRankedOf,
   type Competition,
   MATCH_CARDS,
   scheduleKey,
@@ -204,6 +230,8 @@ export interface SettingsUpdate {
   pointsWin: number;
   pointsLoss: number;
   pointsWalkover: number;
+  /** How team encounters are played (Equipos). Left out: keeps the current one. */
+  teamSystem?: string;
 }
 
 /** Settings of a brand-new tournament, before the wizard's values are applied. */
@@ -223,6 +251,7 @@ const NEW_TOURNAMENT_SETTINGS: TournamentSettings = {
   groupRules: DEFAULT_RULES,
   knockoutSetsPerMatch: 5,
   thirdPlaceMatch: false,
+  teamSystem: DEFAULT_TEAM_SYSTEM,
 };
 
 const MAX_TEXT = 100;
@@ -426,6 +455,14 @@ function checkedSettings(
       `La pareja ${participantName(pairHomeless)} (${pairHomeless.modality}, ${pairHomeless.category}) se quedaría sin competencia: sepárala antes de quitar esa modalidad, categoría o rama.`,
     );
   }
+  const teamSystem = checkedTeamSystem(tournament, update.teamSystem);
+  const teamHomeless = tournament.teams.find((team) => !competitionOfTeam(next, team));
+  if (teamHomeless) {
+    throw new HttpError(
+      409,
+      `El equipo ${teamHomeless.name} (${teamHomeless.category}) se quedaría sin competencia: disuélvelo antes de quitar esa modalidad, categoría o rama.`,
+    );
+  }
   checkCatalog(sport, format, modalities, categories);
   return {
     name,
@@ -451,8 +488,40 @@ function checkedSettings(
       },
       knockoutSetsPerMatch,
       thirdPlaceMatch,
+      teamSystem,
     },
   };
+}
+
+/**
+ * The team system, checked: it can't change once a team competition has its groups drawn
+ * (encounters are played by it), nor when a team wouldn't have the players it asks for.
+ */
+function checkedTeamSystem(tournament: Tournament, value: string | undefined): TeamSystem {
+  const current = tournament.settings.teamSystem;
+  if (value === undefined || value === current) return current;
+  if (!isTeamSystem(value)) {
+    throw new HttpError(400, 'El sistema de equipos es olímpico, olímpico modificado o Corbillon.');
+  }
+  if (
+    anyCategory(
+      tournament,
+      (scope) => scope.modality === TEAM_MODALITY && (scope.groups !== null || !!scope.knockout),
+    )
+  ) {
+    throw new HttpError(
+      409,
+      'Ya hay equipos sorteados: el sistema de juego de los encuentros no se puede cambiar.',
+    );
+  }
+  const misfit = tournament.teams.find((team) => teamProblem(value, team.members) !== null);
+  if (misfit) {
+    throw new HttpError(
+      409,
+      `El equipo ${misfit.name}: ${teamProblem(value, misfit.members) ?? ''} Cámbialo antes de pasar a ${TEAM_SYSTEM_NAME[value]}.`,
+    );
+  }
+  return value;
 }
 
 /**
@@ -591,6 +660,7 @@ export async function createTournament(
     settings: structuredClone(NEW_TOURNAMENT_SETTINGS),
     players: [],
     pairs: [],
+    teams: [],
     stages: {},
     program: { days: [], minutes: { ...DEFAULT_PROGRAM_MINUTES } },
     eventCodes: {},
@@ -865,6 +935,15 @@ export function updatePlayer(
       pair,
     ),
   }));
+  // So must their team (all men or all women; once in its groups, the same competition).
+  const team = teamOf(tournament, player);
+  const teamCategory = team
+    ? checkedTeam(
+        tournament,
+        team.members.map((member) => (member === player ? changed : member)),
+        team,
+      )
+    : null;
   // Categories and gender decide the competitions: they can only change while in no group.
   const keys = (candidate: Player) =>
     competitionsOfPlayer(tournament.settings, candidate)
@@ -905,7 +984,10 @@ export function updatePlayer(
     gender,
   });
   for (const { pair, category: pairCategory } of pairCategories) pair.category = pairCategory;
+  if (team && teamCategory !== null) team.category = teamCategory;
   shareDelegation(tournament.players, player);
+  // A team's name is its delegation's.
+  if (team) nameTeams(tournament);
   tournament.players = sortByRanking(tournament.players);
   return save(tournament);
 }
@@ -936,6 +1018,22 @@ export function removePlayer(tournamentId: string, playerId: string): Tournament
       );
     }
   }
+  // Their team loses them (it is dissolved if too few are left), unless it is in its groups.
+  const team = teamOf(tournament, player);
+  const drawnTeam = team ? drawnTeamCompetitionOf(tournament, team) : null;
+  if (team && drawnTeam !== null) {
+    throw new HttpError(
+      409,
+      `${player.name} juega en el equipo ${team.name} y ese equipo ya está en los grupos de ${drawnTeam}: cámbialo por otro jugador en el equipo antes de eliminarlo.`,
+    );
+  }
+  if (team) {
+    team.members = team.members.filter((member) => member !== player);
+    if (team.members.length < teamSize(tournament.settings.teamSystem).min) {
+      tournament.teams = tournament.teams.filter((candidate) => candidate !== team);
+    }
+    nameTeams(tournament);
+  }
   tournament.pairs = tournament.pairs.filter((pair) => !pairs.includes(pair));
   tournament.players = tournament.players.filter((candidate) => candidate !== player);
   return save(tournament);
@@ -955,6 +1053,7 @@ export function removeAllPlayers(tournamentId: string): TournamentView {
   }
   tournament.players = [];
   tournament.pairs = [];
+  tournament.teams = [];
   tournament.stages = {};
   return save(tournament);
 }
@@ -999,6 +1098,18 @@ export interface ImportPreview {
    * they don't block the import, and those pairs can be made by hand.
    */
   pairNotices: string[];
+  /** Teams the codes (column TEAM) form. */
+  teams: TeamPreview[];
+  /** Codes that don't form a team (too few or too many players, men and women together…). */
+  teamNotices: string[];
+}
+
+/** A team the import forms. */
+export interface TeamPreview {
+  category: string;
+  label: string;
+  delegation: string;
+  names: string[];
 }
 
 /** A pair the import forms. */
@@ -1037,6 +1148,8 @@ export interface CategoryUpdate {
   doubles?: string;
   /** Mixed doubles label given (they had none). */
   mixed?: string;
+  /** Team code given (they had none). */
+  team?: string;
 }
 
 /** The changes of an update on a player's modalities. */
@@ -1046,6 +1159,7 @@ function updatedModalities(player: Player, update: CategoryUpdate): PlayerModali
     ...(update.individual ? { individual: true } : {}),
     ...(update.doubles === undefined ? {} : { doubles: update.doubles }),
     ...(update.mixed === undefined ? {} : { mixed: update.mixed }),
+    ...(update.team === undefined ? {} : { team: update.team }),
   };
 }
 
@@ -1104,6 +1218,9 @@ export function previewImport(
   // Players with a label of a pair modality the tournament doesn't play, by modality.
   const unplayedLabels = new Map<PairModality, number>();
   const plays = (modality: PairModality) => tournament.settings.modalities.includes(modality);
+  const playsTeams = tournament.settings.modalities.includes(TEAM_MODALITY);
+  // Players with a team code when the tournament doesn't play Equipos.
+  let unplayedTeams = 0;
   // Categories marked in the file that the tournament doesn't have.
   const ignoredCategories = new Set<string>();
   // Players marked with an X in a category younger than their own: nobody plays down.
@@ -1137,9 +1254,11 @@ export function previewImport(
         unplayedLabels.set(modality, (unplayedLabels.get(modality) ?? 0) + 1);
       }
     }
-    // Only doubles of a modality the tournament doesn't play: nothing to play here.
+    if (modalities.team !== null && !playsTeams) unplayedTeams++;
+    // Only doubles (or teams) of a modality the tournament doesn't play: nothing to play here.
     const playsHere =
       modalities.individual ||
+      (playsTeams && modalities.team !== null) ||
       PAIR_MODALITIES.some((modality) => plays(modality) && labelIn(modality, modalities) !== null);
     if (!playsHere) {
       skippedNothing++;
@@ -1174,12 +1293,16 @@ export function previewImport(
         ...(modalities.mixed !== null && existing.modalities.mixed === null
           ? { mixed: modalities.mixed }
           : {}),
+        ...(playsTeams && modalities.team !== null && existing.modalities.team === null
+          ? { team: modalities.team }
+          : {}),
       };
       const changes =
         update.add.length > 0 ||
         update.individual !== undefined ||
         update.doubles !== undefined ||
-        update.mixed !== undefined;
+        update.mixed !== undefined ||
+        update.team !== undefined;
       if (changes) updates.push(update);
       else skippedExisting++;
       continue;
@@ -1206,9 +1329,14 @@ export function previewImport(
       `${String(count)} ${count === 1 ? 'jugador tiene' : 'jugadores tienen'} pareja de ${modality.toLowerCase()} (columna ${modality === 'Dobles' ? 'DB' : 'DX'}), pero el torneo no tiene esa modalidad: esas parejas no se forman.`,
     );
   }
-  // The pairs the labels form: among the new players and the registered ones without a pair
-  // yet (with the labels this file gives them).
-  const formed = labelPairs(tournament, [
+  if (unplayedTeams > 0) {
+    notices.unshift(
+      `${String(unplayedTeams)} ${unplayedTeams === 1 ? 'jugador tiene' : 'jugadores tienen'} código de equipo (columna TEAM), pero el torneo no tiene la modalidad Equipos: esos equipos no se forman.`,
+    );
+  }
+  // The pairs and teams the labels form: among the new players and the registered ones without
+  // a pair (or team) yet (with the labels this file gives them).
+  const sources = [
     ...tournament.players.map((registered) => {
       const update = updates.find((candidate) => candidate.playerId === registered.id);
       return update
@@ -1222,7 +1350,9 @@ export function previewImport(
       category: entry.category ?? null,
       modalities: entry.modalities ?? { ...INDIVIDUAL_ONLY },
     })),
-  ]);
+  ];
+  const formed = labelPairs(tournament, sources);
+  const formedTeams = labelTeams(tournament, sources);
   if (playingDown.size > 0) {
     const count = playingDown.size;
     notices.unshift(
@@ -1255,6 +1385,13 @@ export function previewImport(
       names: [a.name, b.name],
     })),
     pairNotices: formed.warnings,
+    teams: formedTeams.teams.map(({ category, label, members }) => ({
+      category,
+      label,
+      delegation: members.at(0)?.delegation ?? '',
+      names: members.map(({ name }) => name),
+    })),
+    teamNotices: formedTeams.warnings,
   };
 }
 
@@ -1366,8 +1503,9 @@ export function importPlayers(
     player.modalities = updatedModalities(player, update);
   }
   const added = players.length > 0 ? register(tournament, players) : [];
-  // The pairs the labels form, as the preview showed them.
+  // The pairs and teams the labels form, as the preview showed them.
   addLabelPairs(tournament);
+  addLabelTeams(tournament);
   return { view: save(tournament), added };
 }
 
@@ -1465,38 +1603,39 @@ function drawnCompetitionOf(tournament: Tournament, pair: Pair): string | null {
 }
 
 /**
- * The category two players play in as a pair: the older of their own ones (a younger player
- * may play up, never down).
+ * The category players play in together (a pair, a team): the oldest of their own ones (a
+ * younger player may play up, never down). `what`: "la pareja" or "el equipo".
  */
-function olderCategory(tournament: Tournament, a: Player, b: Player): string {
+function olderCategory(tournament: Tournament, players: Player[], what: string): string {
   const age = categoryAge(tournament.settings.sport);
-  const categoryOf = (player: Player) => {
+  let oldest: string | null = null;
+  for (const player of players) {
     if (player.category === null) {
       throw new HttpError(
         400,
-        `${player.name} no tiene categoría: elígela antes de formar la pareja.`,
+        `${player.name} no tiene categoría: elígela antes de formar ${what}.`,
       );
     }
-    return player.category;
-  };
-  const first = categoryOf(a);
-  const second = categoryOf(b);
-  return age(second) > age(first) ? second : first;
+    if (oldest === null || age(player.category) > age(oldest)) oldest = player.category;
+  }
+  if (oldest === null) throw new HttpError(400, `Elige los jugadores de ${what}.`);
+  return oldest;
 }
 
 /**
- * The category a pair plays: the one chosen by hand (`wanted`), else the one it already has
- * (`current`), else the older of its players' own ones. Any of the tournament's categories,
- * but never younger than the older player's own one (nobody plays down).
+ * The category a pair (or a team) plays: the one chosen by hand (`wanted`), else the one it
+ * already has (`current`), else the oldest of its players' own ones. Any of the tournament's
+ * categories, but never younger than the oldest player's own one (nobody plays down).
  */
 function pairCategoryFor(
   tournament: Tournament,
-  members: [Player, Player],
+  members: Player[],
   wanted: string | undefined,
   current: string | undefined,
+  what = 'la pareja',
 ): string {
   const age = categoryAge(tournament.settings.sport);
-  const lowest = olderCategory(tournament, ...members);
+  const lowest = olderCategory(tournament, members, what);
   if (wanted === undefined) {
     return current !== undefined && age(current) >= age(lowest) ? current : lowest;
   }
@@ -1505,10 +1644,10 @@ function pairCategoryFor(
     throw new HttpError(400, `La categoría «${category}» no es de este torneo.`);
   }
   if (age(category) < age(lowest)) {
-    const older = members.find((member) => member.category === lowest) ?? members[0];
+    const older = members.find((member) => member.category === lowest);
     throw new HttpError(
       400,
-      `${older.name} es ${lowest}: la pareja no puede jugar ${category} (nadie juega en una categoría menor que la suya).`,
+      `${older?.name ?? 'Un jugador'} es ${lowest}: ${what} no puede jugar ${category} (nadie juega en una categoría menor que la suya).`,
     );
   }
   return category;
@@ -1656,6 +1795,212 @@ export function formLabelPairs(tournamentId: string): {
   const { formed, warnings } = addLabelPairs(tournament);
   return { view: save(tournament), formed, warnings };
 }
+
+/* ---------- Teams (Equipos) ---------- */
+
+function requireTeamModality(tournament: Tournament): void {
+  if (!tournament.settings.modalities.includes(TEAM_MODALITY)) {
+    throw new HttpError(400, 'El torneo no tiene la modalidad «Equipos».');
+  }
+}
+
+/**
+ * The teams the codes (column TEAM) form, among the players in no team yet (domain/teams.ts),
+ * and why other codes form none. Nothing when the tournament doesn't play Equipos.
+ */
+function labelTeams<P extends PairSource>(
+  tournament: Tournament,
+  players: P[],
+): { teams: LabeledTeam<P>[]; warnings: string[] } {
+  const { settings } = tournament;
+  if (!settings.modalities.includes(TEAM_MODALITY)) return { teams: [], warnings: [] };
+  const inTeam = new Set(tournament.teams.flatMap((team) => team.members.map(({ id }) => id)));
+  const labeled = players.flatMap((player) => {
+    const label = player.modalities.team;
+    const category = player.category;
+    if (label === null || category === null) return [];
+    if (player.id !== undefined && inTeam.has(player.id)) return [];
+    const { name, delegation, gender } = player;
+    return [{ item: player, name, delegation, gender, category, label }];
+  });
+  const formed = teamsFromLabels(settings.teamSystem, labeled);
+  const teams: LabeledTeam<P>[] = [];
+  const warnings = [...formed.warnings];
+  for (const team of formed.teams) {
+    const gender = team.members.at(0)?.gender ?? null;
+    const division = gender === 'F' ? 'Femenino' : 'Masculino';
+    if (!teamDivisions(settings.divisions).includes(division)) {
+      warnings.push(
+        `Equipo ${team.label} de ${team.members.at(0)?.delegation ?? ''} (${team.category}): el torneo no tiene la rama ${division.toLowerCase()}; no se forma el equipo.`,
+      );
+      continue;
+    }
+    teams.push(team);
+  }
+  return { teams, warnings };
+}
+
+/** Adds the teams the registered players' codes form. Returns how many and the warnings. */
+function addLabelTeams(tournament: Tournament): { formed: number; warnings: string[] } {
+  const { teams, warnings } = labelTeams(tournament, tournament.players);
+  for (const { category, label, members } of teams) {
+    tournament.teams.push({
+      id: crypto.randomUUID(),
+      modality: TEAM_MODALITY,
+      category,
+      label,
+      name: '',
+      members,
+    });
+  }
+  nameTeams(tournament);
+  return { formed: teams.length, warnings };
+}
+
+/** The team a player is in (one at most), or undefined. */
+function teamOf(tournament: Tournament, player: Player): Team | undefined {
+  return tournament.teams.find((team) => team.members.includes(player));
+}
+
+/** The competition whose groups already have the team (it was drawn), or null. */
+function drawnTeamCompetitionOf(tournament: Tournament, team: Team): string | null {
+  const competition = competitionOfTeam(tournament.settings, team);
+  const groups = competition ? tournament.stages[competition.key]?.groups : null;
+  return competition && groups && locatePlayer<Participant>(groups, team) ? competition.key : null;
+}
+
+/**
+ * Checks players as a team and returns the category it plays (see pairCategoryFor): as many as
+ * the system allows, all men or all women, in no other team, and with a competition in the
+ * tournament. `team`: the team being changed; once in its groups, it must stay in the same
+ * competition.
+ */
+function checkedTeam(
+  tournament: Tournament,
+  members: Player[],
+  team?: Team,
+  wanted?: string,
+): string {
+  if (new Set(members.map(({ id }) => id)).size !== members.length) {
+    throw new HttpError(400, 'Un jugador está repetido en el equipo.');
+  }
+  const { settings } = tournament;
+  const problem = teamProblem(settings.teamSystem, members);
+  if (problem) throw new HttpError(400, `${capitalize(problem)}.`);
+  for (const member of members) {
+    const other = teamOf(tournament, member);
+    if (other && other !== team) {
+      throw new HttpError(
+        409,
+        `${member.name} ya juega en el equipo ${other.name}: sácalo de ese equipo primero.`,
+      );
+    }
+  }
+  const category = pairCategoryFor(tournament, members, wanted, team?.category, 'el equipo');
+  const competition = competitionOfTeam(settings, {
+    id: team?.id ?? '',
+    modality: TEAM_MODALITY,
+    category,
+    label: null,
+    name: '',
+    members,
+  });
+  if (!competition) {
+    const division = members.at(0)?.gender === 'F' ? 'femenina' : 'masculina';
+    throw new HttpError(
+      400,
+      `El torneo no tiene la rama ${division}: ese equipo no tendría dónde jugar.`,
+    );
+  }
+  const drawn = team ? drawnTeamCompetitionOf(tournament, team) : null;
+  if (drawn !== null && drawn !== competition.key) {
+    throw new HttpError(
+      409,
+      `El equipo ya está en los grupos de ${drawn}: con ese cambio jugaría ${competition.key}.`,
+    );
+  }
+  return category;
+}
+
+function requireTeam(tournament: Tournament, teamId: string): Team {
+  const team = tournament.teams.find((candidate) => candidate.id === teamId);
+  if (!team) throw new HttpError(404, 'Equipo no encontrado.');
+  return team;
+}
+
+/** A team is formed by hand: players of any delegation, in the category chosen or the oldest. */
+export function addTeam(
+  tournamentId: string,
+  playerIds: string[],
+  category?: string,
+): { view: TournamentView; added: Team } {
+  const tournament = load(tournamentId);
+  requireTeamModality(tournament);
+  const members = playerIds.map((id) => requirePlayer(tournament, id));
+  const added: Team = {
+    id: crypto.randomUUID(),
+    modality: TEAM_MODALITY,
+    category: checkedTeam(tournament, members, undefined, category),
+    label: null,
+    name: '',
+    members,
+  };
+  tournament.teams.push(added);
+  nameTeams(tournament);
+  return { view: save(tournament), added };
+}
+
+/**
+ * Changes the players of a team, or its category (kept when not sent, unless a new player is
+ * older). Once in its groups it must stay in the same competition (a replacement keeps its
+ * place, and is kept in the audit trail).
+ */
+export function updateTeam(
+  tournamentId: string,
+  teamId: string,
+  playerIds: string[],
+  category?: string,
+): TournamentView {
+  const tournament = load(tournamentId);
+  const team = requireTeam(tournament, teamId);
+  const members = playerIds.map((id) => requirePlayer(tournament, id));
+  team.category = checkedTeam(tournament, members, team, category);
+  team.members = members;
+  nameTeams(tournament);
+  return save(tournament);
+}
+
+/** Dissolves a team (its players stay registered). Not once it is in its groups. */
+export function removeTeam(tournamentId: string, teamId: string): TournamentView {
+  const tournament = load(tournamentId);
+  const team = requireTeam(tournament, teamId);
+  const drawn = drawnTeamCompetitionOf(tournament, team);
+  if (drawn !== null) {
+    throw new HttpError(
+      409,
+      `El equipo ${team.name} ya está en los grupos de ${drawn}: sácalo del grupo (o vuelve a sortear) antes de disolverlo.`,
+    );
+  }
+  tournament.teams = tournament.teams.filter((candidate) => candidate !== team);
+  nameTeams(tournament);
+  return save(tournament);
+}
+
+/**
+ * Forms the teams the registered players' codes (column TEAM) give, among those in no team
+ * (e.g. after adding Equipos to a tournament whose list was already imported).
+ */
+export function formLabelTeams(tournamentId: string): {
+  view: TournamentView;
+  formed: number;
+  warnings: string[];
+} {
+  const tournament = load(tournamentId);
+  requireTeamModality(tournament);
+  const { formed, warnings } = addLabelTeams(tournament);
+  return { view: save(tournament), formed, warnings };
+}
+
 /* ---------- Group stage ---------- */
 
 function validateGroupSize(groupSize: number): void {
@@ -1674,7 +2019,8 @@ export function previewGroupDraw(
 ): DrawPreview {
   validateGroupSize(groupSize);
   const { scope: tournament } = loadScope(tournamentId, category);
-  return drawPreview(individualPlayers(tournament.players), groupSize, tournament.settings.seeded);
+  const { settings } = tournament;
+  return drawPreview(groupEntrants(tournament), groupSize, settings.seeded, teamRankedOf(settings));
 }
 
 export function drawTournamentGroups(
@@ -1688,12 +2034,14 @@ export function drawTournamentGroups(
   }
   validateGroupSize(groupSize);
   requireGroupStageOpen(tournament);
-  // Only the individual event is drawn for now.
-  const players = individualPlayers(tournament.players);
+  // Individual players, or teams in Equipos.
+  const players: Participant[] = groupEntrants(tournament);
   if (players.length < MIN_GROUP_SIZE) {
     throw new HttpError(
       409,
-      `Se necesitan al menos ${String(MIN_GROUP_SIZE)} jugadores en individual.`,
+      competition.modality === TEAM_MODALITY
+        ? `Se necesitan al menos ${String(MIN_GROUP_SIZE)} equipos.`
+        : `Se necesitan al menos ${String(MIN_GROUP_SIZE)} jugadores en individual.`,
     );
   }
   if (hasResults(tournament)) {
@@ -1704,6 +2052,7 @@ export function drawTournamentGroups(
     groupCountFor(players.length, groupSize),
     Math.random,
     tournament.settings.seeded,
+    teamRankedOf(tournament.settings),
   );
   tournament.results = {};
   tournament.knockout = null; // a new group draw invalidates the bracket draw
@@ -1735,7 +2084,12 @@ export function setGroupPlayers(
   if (new Set(playerIds).size !== playerIds.length) {
     throw new HttpError(400, 'Un jugador está repetido en el grupo.');
   }
-  const players = playerIds.map((id) => {
+  const players = playerIds.map((id): Participant => {
+    if (tournament.modality === TEAM_MODALITY) {
+      const team = tournament.teams.find((candidate) => candidate.id === id);
+      if (!team) throw new HttpError(400, 'Hay un equipo que no juega esta competencia.');
+      return team;
+    }
     const player = tournament.players.find((candidate) => candidate.id === id);
     if (!player) throw new HttpError(400, 'Hay un jugador que no está inscrito en esta categoría.');
     if (!player.modalities.individual) {
@@ -1833,6 +2187,7 @@ export function updateSet(
   value: number | null,
 ): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  requireSingleMatch(tournament);
   const key = requireMatch(tournament, groupIndex, matchIndex);
   tournament.results = withSet(
     tournament.results,
@@ -1855,6 +2210,7 @@ export function updateScore(
   value: number | null,
 ): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  requireSingleMatch(tournament);
   const key = requireMatch(tournament, groupIndex, matchIndex);
   tournament.results = withScore(
     tournament.results,
@@ -1946,6 +2302,31 @@ function withWalkover(
   return { ...results, [key]: absent === null ? { sets } : { sets, walkover: absent } };
 }
 
+/**
+ * An encounter between teams with a team that didn't show up (it loses 3-0), or undone (null):
+ * either way its matches start empty; the lineup handed in stays.
+ */
+function withEncounterWalkover(results: Results, key: string, absent: 0 | 1 | null): Results {
+  const lineup = results[key]?.lineup;
+  const result: MatchResult = {
+    sets: [],
+    games: [],
+    ...(lineup ? { lineup } : {}),
+    ...(absent === null ? {} : { walkover: absent }),
+  };
+  return { ...results, [key]: result };
+}
+
+/** Team encounters are entered match by match (see the encounter routes), not as one match. */
+function requireSingleMatch(scope: CategoryScope): void {
+  if (scope.modality === TEAM_MODALITY) {
+    throw new HttpError(
+      409,
+      'En equipos se cargan los partidos de cada encuentro (alineación, dobles y cada partido).',
+    );
+  }
+}
+
 /** Marks who didn't show up (the other wins by W.O.); null undoes it. */
 export function setWalkover(
   tournamentId: string,
@@ -1957,12 +2338,10 @@ export function setWalkover(
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
   const key = requireMatch(tournament, groupIndex, matchIndex);
   // A walkover replaces any sets entered; undoing it starts from an empty scoresheet.
-  tournament.results = withWalkover(
-    tournament.results,
-    key,
-    tournament.settings.groupRules.setsPerMatch,
-    absent,
-  );
+  tournament.results =
+    tournament.modality === TEAM_MODALITY
+      ? withEncounterWalkover(tournament.results, key, absent)
+      : withWalkover(tournament.results, key, tournament.settings.groupRules.setsPerMatch, absent);
   return saveScope(owner, tournament);
 }
 
@@ -1981,7 +2360,7 @@ function requireKnockoutNotStarted(tournament: CategoryScope): void {
  * The bracket is drawn once every group is over and its qualifiers are decided: only then is
  * it known who is 1.º and 2.º (and of which delegation), so they can be kept apart.
  */
-function requireGroupsFinished(tournament: CategoryScope, groups: Group[]): void {
+function requireGroupsFinished(tournament: CategoryScope, groups: Group<Participant>[]): void {
   const { results, settings } = tournament;
   const playerOf = slotPlayerOf(tournament);
   groups.forEach((group, groupIndex) => {
@@ -2202,6 +2581,7 @@ export function updateKnockoutSet(
   value: number | null,
 ): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  requireSingleMatch(tournament);
   const key = requireKnockoutMatch(tournament, round, index);
   tournament.knockoutResults = withSet(
     tournament.knockoutResults,
@@ -2223,6 +2603,7 @@ export function updateKnockoutScore(
   value: number | null,
 ): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  requireSingleMatch(tournament);
   const key = requireKnockoutMatch(tournament, round, index);
   tournament.knockoutResults = withScore(
     tournament.knockoutResults,
@@ -2266,7 +2647,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /**
  * Sets the cards and time-out of one side of a match, each card with its reason. They go in
  * order: AR1 only after A, AR2 only after AR1 (an earlier one taken out takes the later ones
- * with it); TO once.
+ * with it); TO once. In a team encounter they are given in each of its matches (`game`, 0-4).
  */
 export function setMatchCards(
   tournamentId: string,
@@ -2274,9 +2655,22 @@ export function setMatchCards(
   target: ScheduleTarget,
   side: 0 | 1,
   cards: unknown[],
+  game?: number,
 ): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
-  const key = scheduledMatchKey(tournament, target);
+  const encounterKey = scheduledMatchKey(tournament, target);
+  if (tournament.modality === TEAM_MODALITY && game === undefined) {
+    throw new HttpError(400, 'En equipos las tarjetas se dan en cada partido del encuentro.');
+  }
+  if (game !== undefined) {
+    if (tournament.modality !== TEAM_MODALITY) {
+      throw new HttpError(400, 'Solo los encuentros de equipos tienen partidos.');
+    }
+    if (!Number.isInteger(game) || game < 0 || game >= ENCOUNTER_GAMES) {
+      throw new HttpError(404, 'Partido del encuentro no encontrado.');
+    }
+  }
+  const key = game === undefined ? encounterKey : gameCardKey(encounterKey, game);
   const sent = new Map(cards.map(sentCard).map((given) => [given.card, given] as const));
   // Each yellow/red needs the card before it.
   const chosen = MATCH_CARDS.flatMap((card): GivenCard[] => {
@@ -2368,11 +2762,262 @@ export function setKnockoutWalkover(
 ): TournamentView {
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
   const key = requireKnockoutMatch(tournament, round, index);
-  tournament.knockoutResults = withWalkover(
-    tournament.knockoutResults,
-    key,
-    knockoutRulesOf(tournament).setsPerMatch,
-    absent,
-  );
+  tournament.knockoutResults =
+    tournament.modality === TEAM_MODALITY
+      ? withEncounterWalkover(tournament.knockoutResults, key, absent)
+      : withWalkover(
+          tournament.knockoutResults,
+          key,
+          knockoutRulesOf(tournament).setsPerMatch,
+          absent,
+        );
   return saveScope(owner, tournament);
+}
+
+/* ---------- Team encounters (Equipos) ---------- */
+
+/** An encounter of a team competition, ready to change. */
+interface EncounterTarget {
+  key: string;
+  phase: 'groups' | 'knockout';
+  rules: GroupRules;
+  teams: [Team, Team];
+  result: MatchResult;
+}
+
+/**
+ * The encounter a target names, with both teams known and (in the bracket) its winner not in
+ * the next round yet. Only in team competitions.
+ */
+function requireEncounter(scope: CategoryScope, target: ScheduleTarget): EncounterTarget {
+  if (scope.modality !== TEAM_MODALITY) {
+    throw new HttpError(409, 'Solo los encuentros de equipos tienen alineación y partidos.');
+  }
+  let key: string;
+  let sides: [Participant | undefined, Participant | undefined];
+  if (target.phase === 'groups') {
+    key = requireMatch(scope, target.groupIndex, target.matchIndex);
+    const group = requireGroups(scope).at(target.groupIndex);
+    const pairing = group ? pairingsFor(group.players.length)[target.matchIndex] : undefined;
+    sides = [group?.players.at(pairing?.[0] ?? -1), group?.players.at(pairing?.[1] ?? -1)];
+  } else {
+    key = requireKnockoutMatch(scope, target.round, target.matchIndex);
+    const played = knockoutRoundsOf(scope);
+    const match = played ? knockoutMatchAt(played, target.round, target.matchIndex) : undefined;
+    const sideOf = (entrant: Entrant | undefined) =>
+      entrant?.kind === 'player' ? entrant.player : undefined;
+    sides = [sideOf(match?.entrants[0]), sideOf(match?.entrants[1])];
+  }
+  const [home, away] = sides;
+  if (!home || !away || !isTeam(home) || !isTeam(away)) {
+    throw new HttpError(409, 'Este encuentro aún no tiene a sus dos equipos definidos.');
+  }
+  const phase = target.phase;
+  const results = phase === 'groups' ? scope.results : scope.knockoutResults;
+  const current = results[key];
+  return {
+    key,
+    phase,
+    rules: phase === 'groups' ? scope.settings.groupRules : knockoutRulesOf(scope),
+    teams: [home, away],
+    result: { ...current, sets: [], games: current?.games ?? [] },
+  };
+}
+
+/** Writes an encounter's result back. */
+function storeEncounter(scope: CategoryScope, target: EncounterTarget, result: MatchResult): void {
+  if (target.phase === 'groups') scope.results = { ...scope.results, [target.key]: result };
+  else scope.knockoutResults = { ...scope.knockoutResults, [target.key]: result };
+}
+
+function requireNoTeamWalkover(result: MatchResult): void {
+  if (result.walkover !== undefined) {
+    throw new HttpError(
+      409,
+      'El encuentro está marcado como W.O.: deshazlo para cargar la alineación o los partidos.',
+    );
+  }
+}
+
+const EMPTY_LINEUP: TeamLineup = { players: [null, null], doubles: [null, null] };
+
+/**
+ * A new lineup may only change who plays the matches not started yet: a match with results
+ * keeps its players.
+ */
+function requireStartedGamesKept(
+  system: TeamSystem,
+  result: MatchResult,
+  next: TeamLineup,
+  rules: GroupRules,
+): void {
+  const before = encounterPlayers(system, result.lineup ?? EMPTY_LINEUP);
+  const after = encounterPlayers(system, next);
+  const games = result.games ?? [];
+  before.forEach((players, index) => {
+    const started = summarizeMatch(games[index] ?? undefined, rules).started;
+    if (started && JSON.stringify(players) !== JSON.stringify(after[index])) {
+      throw new HttpError(
+        409,
+        `El partido ${String(index + 1)} ya tiene resultados: bórralos antes de cambiar a quienes lo juegan.`,
+      );
+    }
+  });
+}
+
+/**
+ * Sets the lineup one team handed in (its players in positions A, B, C, or X, Y, Z; two in
+ * Corbillon), by player id in position order; null takes it out. Its doubles stay if they still
+ * fit the new lineup.
+ */
+export function setEncounterLineup(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  side: 0 | 1,
+  playerIds: string[] | null,
+): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  const encounter = requireEncounter(scope, target);
+  const { result } = encounter;
+  requireNoTeamWalkover(result);
+  const system = scope.settings.teamSystem;
+  const team = encounter.teams[side];
+  const members = team.members.map(({ id }) => id);
+  if (playerIds !== null) {
+    const problem = lineupProblem(system, members, playerIds);
+    if (problem) throw new HttpError(400, `${team.name}: ${problem}.`);
+  }
+  const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
+  lineup.players[side] = playerIds;
+  const doubles = lineup.doubles[side];
+  if (
+    playerIds === null ||
+    (doubles && doublesProblem(system, members, playerIds, [...doubles]) !== null)
+  ) {
+    lineup.doubles[side] = null;
+  }
+  requireStartedGamesKept(system, result, lineup, encounter.rules);
+  storeEncounter(scope, encounter, { ...result, lineup });
+  return saveScope(owner, scope);
+}
+
+/**
+ * Sets who plays the doubles for one team (two player ids; in the Olímpico systems, C with A or
+ * B), once its lineup is known; null takes them out.
+ */
+export function setEncounterDoubles(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  side: 0 | 1,
+  playerIds: string[] | null,
+): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  const encounter = requireEncounter(scope, target);
+  const { result } = encounter;
+  requireNoTeamWalkover(result);
+  const system = scope.settings.teamSystem;
+  const team = encounter.teams[side];
+  const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
+  const players = lineup.players[side];
+  if (!players) {
+    throw new HttpError(409, `Primero carga la alineación de ${team.name}.`);
+  }
+  if (playerIds !== null) {
+    const members = team.members.map(({ id }) => id);
+    const problem = doublesProblem(system, members, players, playerIds);
+    if (problem) throw new HttpError(400, `${team.name}: ${problem}.`);
+  }
+  const first = playerIds?.at(0);
+  const second = playerIds?.at(1);
+  lineup.doubles[side] = first !== undefined && second !== undefined ? [first, second] : null;
+  requireStartedGamesKept(system, result, lineup, encounter.rules);
+  storeEncounter(scope, encounter, { ...result, lineup });
+  return saveScope(owner, scope);
+}
+
+/**
+ * Changes one match of an encounter with `change` (a set, the final score or a walkover, as
+ * single matches are entered). Its players must be known, and the encounter must not be
+ * decided before it (the matches after a team won 3 aren't played).
+ */
+function updateEncounterGame(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  game: number,
+  change: (results: Results, key: string, rules: GroupRules) => Results,
+): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  const encounter = requireEncounter(scope, target);
+  const { result, rules } = encounter;
+  requireNoTeamWalkover(result);
+  if (!Number.isInteger(game) || game < 0 || game >= ENCOUNTER_GAMES) {
+    throw new HttpError(404, 'Partido del encuentro no encontrado.');
+  }
+  const system = scope.settings.teamSystem;
+  const [home, away] = encounterPlayers(system, result.lineup ?? EMPTY_LINEUP)[game] ?? [];
+  if (!home || !away) {
+    throw new HttpError(
+      409,
+      'Primero carga la alineación (y los dobles) de los dos equipos para este partido.',
+    );
+  }
+  const games = Array.from(
+    { length: ENCOUNTER_GAMES },
+    (_, index) => result.games?.[index] ?? null,
+  );
+  const before = summarizeMatch({ sets: [], games: games.slice(0, game) }, rules);
+  if (before.finished) {
+    throw new HttpError(409, 'El encuentro ya está decidido: este partido no se juega.');
+  }
+  const key = String(game);
+  const current = games[game];
+  const changed = change(current ? { [key]: current } : {}, key, rules)[key];
+  games[game] = changed ?? null;
+  // Trailing empty matches aren't kept.
+  while (games.length > 0 && games.at(-1) === null) games.pop();
+  storeEncounter(scope, encounter, { ...result, games });
+  return saveScope(owner, scope);
+}
+
+export function setEncounterGameSet(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  game: number,
+  setIndex: number,
+  side: 0 | 1,
+  value: number | null,
+): TournamentView {
+  return updateEncounterGame(tournamentId, category, target, game, (results, key, rules) =>
+    withSet(results, key, rules, setIndex, side, value),
+  );
+}
+
+export function setEncounterGameScore(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  game: number,
+  side: 0 | 1,
+  value: number | null,
+): TournamentView {
+  return updateEncounterGame(tournamentId, category, target, game, (results, key, rules) =>
+    withScore(results, key, rules, side, value),
+  );
+}
+
+/** A player (or doubles) of one match didn't show up: that match is lost by W.O. */
+export function setEncounterGameWalkover(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  game: number,
+  absent: 0 | 1 | null,
+): TournamentView {
+  return updateEncounterGame(tournamentId, category, target, game, (results, key, rules) =>
+    withWalkover(results, key, rules.setsPerMatch, absent),
+  );
 }

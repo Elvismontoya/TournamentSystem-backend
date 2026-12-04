@@ -2,7 +2,7 @@
 // the players eliminated in the groups by their place in their group. Pure functions.
 
 import { losing, roundName, type Entrant, type PlayedKnockout } from './knockout.ts';
-import type { Participant, Player } from './players.ts';
+import type { Participant } from './players.ts';
 
 export interface RankingEntry {
   /** Shared by players eliminated in the same round (e.g. every quarterfinal loser is 5th). */
@@ -13,9 +13,9 @@ export interface RankingEntry {
   reached: string;
 }
 
-/** A group player and their final place in the group table. */
+/** A group player (or team) and their final place in the group table. */
 export interface GroupPlacing {
-  player: Player;
+  player: Participant;
   position: number;
 }
 
@@ -63,7 +63,7 @@ export function finalRanking(
 
   // Everyone in the knockout is in already (each lost once, or won it all).
   const inKnockout = new Set(entries.map((entry) => entry.player.id));
-  const byGroupPlace = new Map<number, Player[]>();
+  const byGroupPlace = new Map<number, Participant[]>();
   for (const placing of [...groupPlacings].sort((a, b) => a.position - b.position)) {
     if (inKnockout.has(placing.player.id)) continue;
     byGroupPlace.set(placing.position, [

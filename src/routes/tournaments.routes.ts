@@ -44,6 +44,12 @@ tournamentsRouter.post(`${base}/parejas/desde-etiquetas`, owner, controller.form
 tournamentsRouter.put(`${base}/parejas/:pairId`, owner, controller.updatePair);
 tournamentsRouter.delete(`${base}/parejas/:pairId`, owner, controller.removePair);
 
+// Teams (Equipos)
+tournamentsRouter.post(`${base}/equipos`, owner, controller.addTeam);
+tournamentsRouter.post(`${base}/equipos/desde-etiquetas`, owner, controller.formLabelTeams);
+tournamentsRouter.put(`${base}/equipos/:teamId`, owner, controller.updateTeam);
+tournamentsRouter.delete(`${base}/equipos/:teamId`, owner, controller.removeTeam);
+
 // Group stage
 tournamentsRouter.get(`${stage}/grupos/vista-previa`, owner, controller.previewGroupDraw);
 tournamentsRouter.post(`${stage}/grupos/sorteo`, owner, controller.drawGroups);
@@ -74,6 +80,26 @@ tournamentsRouter.put(`${stage}/programacion`, owner, controller.setMatchSchedul
 
 // Cards and time-out (A, AR1, AR2, TO) of one side of any match (groups or knockout)
 tournamentsRouter.put(`${stage}/tarjetas`, owner, controller.setMatchCards);
+
+// Team encounters (groups or knockout; the body names the encounter): each team's lineup and
+// doubles, then each of its matches (game 0-4)
+tournamentsRouter.put(`${stage}/encuentros/alineacion`, owner, controller.setEncounterLineup);
+tournamentsRouter.put(`${stage}/encuentros/dobles`, owner, controller.setEncounterDoubles);
+tournamentsRouter.put(
+  `${stage}/encuentros/partidos/:game/sets/:setIndex`,
+  owner,
+  controller.setEncounterGameSet,
+);
+tournamentsRouter.put(
+  `${stage}/encuentros/partidos/:game/marcador`,
+  owner,
+  controller.setEncounterGameScore,
+);
+tournamentsRouter.put(
+  `${stage}/encuentros/partidos/:game/wo`,
+  owner,
+  controller.setEncounterGameWalkover,
+);
 
 // Knockout
 tournamentsRouter.post(`${stage}/llaves/sorteo`, owner, controller.drawKnockout);

@@ -30,8 +30,9 @@ In an empty database outside production the server creates the example tournamen
 
 Relational (`src/db/migrations.ts`): `torneos` → `competencias` (category × division ×
 modality) → `grupos`, `cuadros`, `partidos` (with `sets` and `tarjetas`); `inscripciones` and
-`delegaciones` per tournament, and `parejas` (→ `pareja_integrantes`) for doubles and mixed
-doubles; `programa_dias` → `programa_filas` → `programa_celdas`; catalogs (`deportes`,
+`delegaciones` per tournament, `parejas` (→ `pareja_integrantes`) for doubles and mixed
+doubles, and `equipos` (→ `equipo_integrantes`) for teams, whose encounters keep `alineaciones`,
+`alineacion_dobles` and `juegos` (with `juego_sets` and `juego_tarjetas`); `programa_dias` → `programa_filas` → `programa_celdas`; catalogs (`deportes`,
 `formatos`, `modalidades`, `categorias`); accounts (`usuarios`, `sesiones`, `tokens_cuenta`);
 `intentos` (attempt limits); and `eventos` (who changed which result, schedule or cards).
 
@@ -53,6 +54,20 @@ with a single pair (and no bracket) has nobody to play: that pair is its champio
 competition is over; a second pair opens it again. In the program (Programación) a doubles
 competition only has rounds of its bracket, once it has 2 pairs (its default codes are DM, DF
 and XD; individual, IM and IF).
+
+Teams (Equipos) play like Individual: groups, then the bracket, with men's and women's teams
+apart (no mixed teams). One system for the whole tournament (`teamSystem` in the settings:
+`olimpico`, `olimpico-modificado` or `corbillon`; it can't change once a team competition is
+drawn). Column TEAM of the federation's list forms them: players of the same delegation,
+category and code (3 or 4 players; 2 to 4 in Corbillon). Others are made by hand. A team is
+named after its delegation, numbered when it has more than one in its competition
+("ANTIOQUIA", "ANTIOQUIA 2"), and is seeded by the sum of its 3 best rankings (2 in
+Corbillon). An encounter is 5 matches and ends when a team wins 3 (2/1/0 points in the
+groups; ties by matches, then sets, then points): the captains hand in the lineup (A, B, C /
+X, Y, Z, by player) and each side's doubles, then each match is entered as a single one. A
+match with results keeps its players (the lineup or doubles can't change them), and nothing is
+entered after the encounter is decided. The `/wo` routes of a team encounter mean the whole
+team didn't show up (3-0); the set and score routes of single matches answer 409 there.
 
 Each request is one transaction (`src/db/context.ts`): the tournament in the URL is read from
 its tables (locked when the request changes it), the services apply the rules of `domain/` to
@@ -84,28 +99,42 @@ on every request.
 Base: `/api/torneos/:tournamentId`. Every change returns the updated tournament (the same as
 the `GET`), with everything already computed.
 
-| Method | Route                                                     | Body                                         |
-| ------ | --------------------------------------------------------- | -------------------------------------------- |
-| GET    | `/`                                                       | —                                            |
-| POST   | `/participantes`                                          | `{ name, delegation?, ranking?, bib? }`      |
-| POST   | `/participantes/importar`                                 | `{ text, dryRun? }` (`dryRun`: read only)    |
-| POST   | `/parejas`                                                | `{ modality, playerIds: [a, b], category? }` |
-| POST   | `/parejas/desde-etiquetas`                                | —                                            |
-| PUT    | `/parejas/:pairId`                                        | `{ playerIds: [a, b], category? }`           |
-| DELETE | `/parejas/:pairId`                                        | —                                            |
-| GET    | `/grupos/vista-previa?tamano=4`                           | —                                            |
-| POST   | `/grupos/sorteo`                                          | `{ groupSize }`                              |
-| PUT    | `/grupos/:groupIndex/jugadores`                           | `{ playerIds }`                              |
-| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/sets/:setIndex` | `{ side: 0 \| 1, value }`                    |
-| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/wo`             | `{ absent: 0 \| 1 \| null }`                 |
-| POST   | `/llaves/sorteo`                                          | —                                            |
-| DELETE | `/llaves/sorteo`                                          | — (only without results)                     |
-| PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                   |
+| Method | Route                                                     | Body                                           |
+| ------ | --------------------------------------------------------- | ---------------------------------------------- |
+| GET    | `/`                                                       | —                                              |
+| POST   | `/participantes`                                          | `{ name, delegation?, ranking?, bib? }`        |
+| POST   | `/participantes/importar`                                 | `{ text, dryRun? }` (`dryRun`: read only)      |
+| POST   | `/parejas`                                                | `{ modality, playerIds: [a, b], category? }`   |
+| POST   | `/parejas/desde-etiquetas`                                | —                                              |
+| PUT    | `/parejas/:pairId`                                        | `{ playerIds: [a, b], category? }`             |
+| DELETE | `/parejas/:pairId`                                        | —                                              |
+| POST   | `/equipos`                                                | `{ playerIds, category? }`                     |
+| POST   | `/equipos/desde-etiquetas`                                | —                                              |
+| PUT    | `/equipos/:teamId`                                        | `{ playerIds, category? }`                     |
+| DELETE | `/equipos/:teamId`                                        | — (not once in its groups)                     |
+| GET    | `/grupos/vista-previa?tamano=4`                           | —                                              |
+| POST   | `/grupos/sorteo`                                          | `{ groupSize }`                                |
+| PUT    | `/grupos/:groupIndex/jugadores`                           | `{ playerIds }`                                |
+| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/sets/:setIndex` | `{ side: 0 \| 1, value }`                      |
+| PUT    | `/grupos/:groupIndex/partidos/:matchIndex/wo`             | `{ absent: 0 \| 1 \| null }`                   |
+| POST   | `/llaves/sorteo`                                          | —                                              |
+| DELETE | `/llaves/sorteo`                                          | — (only without results)                       |
+| PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                     |
+| PUT    | `/encuentros/alineacion`                                  | `{ …match, side, players: [A, B, C] \| null }` |
+| PUT    | `/encuentros/dobles`                                      | `{ …match, side, players: [a, b] \| null }`    |
+| PUT    | `/encuentros/partidos/:game/sets/:setIndex`               | `{ …match, side, value }`                      |
+| PUT    | `/encuentros/partidos/:game/marcador`                     | `{ …match, side, value }`                      |
+| PUT    | `/encuentros/partidos/:game/wo`                           | `{ …match, absent: 0 \| 1 \| null }`           |
+
+Group, bracket and encounter routes go under `/categorias/:category` (the competition's key).
+`…match` names the encounter: `{ phase: "groups", groupIndex, matchIndex }` or
+`{ phase: "knockout", round, matchIndex }`; `game` is its match, 0-4. In a team encounter the
+cards (`PUT /tarjetas`) are given in one of its matches: `{ …match, side, cards, game }`.
 
 A pair's `category` is chosen by hand: any of the tournament's, never younger than the older
 player's own one. Without it, a new pair plays that older category, and a changed pair keeps
 its own (raised if a new player is older). Pairs formed from the DB/DX labels play their
-players' category.
+players' category. A team's `category` works the same way (the oldest of its players').
 
 Plus `GET /api/health`: `{ status: 'ok', database: 'ok' }` once the database answers a query,
 503 if it doesn't within 5 s (for the host's health check). Errors answer `{ error, details? }`

@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_GROUP_SIZE, DEFAULT_RULES } from '../domain/groupStage.ts';
 import { INDIVIDUAL_ONLY, type Player } from '../domain/players.ts';
+import { DEFAULT_TEAM_SYSTEM } from '../domain/teams.ts';
 import type { TournamentSettings } from '../models/tournament.ts';
 
 /** Listed by ranking; `bib` is the registration number (Nr.), independent of ranking. */
@@ -62,6 +63,7 @@ export const EXAMPLE_SETTINGS: TournamentSettings = {
   groupRules: DEFAULT_RULES,
   knockoutSetsPerMatch: 5,
   thirdPlaceMatch: false,
+  teamSystem: DEFAULT_TEAM_SYSTEM,
 };
 
 export const EXAMPLE_TOURNAMENT = {

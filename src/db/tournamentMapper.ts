@@ -11,28 +11,39 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+  ENCOUNTER_GAMES,
+  isEncounter,
   pairingsFor,
   summarizeMatch,
+  type GameResult,
   type Group,
   type MatchResult,
   type Results,
   type SetScore,
+  type TeamLineup,
 } from '../domain/groupStage.ts';
 import type { BracketSlot, Entrant, KnockoutDraw, KnockoutMatch } from '../domain/knockout.ts';
 import {
   isPair,
+  isTeam,
   nameKey,
   PAIR_MODALITIES,
+  TEAM_MODALITY,
   type Gender,
   type Pair,
   type PairModality,
   type Participant,
   type Player,
+  type Team,
 } from '../domain/players.ts';
+import type { TeamSystem } from '../domain/teams.ts';
 import {
   competitionKey,
   competitionsOf,
+  gameCardKey,
   isDirectKnockout,
+  isTeamCompetition,
+  nameTeams,
   PLAYED_MODALITIES,
   scheduleKey,
   scopeOf,
@@ -63,6 +74,8 @@ const TABLES = [
   { name: 'inscripcion_categorias', key: ['inscripcion_id', 'categoria_id'] },
   { name: 'parejas', key: ['id'] },
   { name: 'pareja_integrantes', key: ['pareja_id', 'posicion'] },
+  { name: 'equipos', key: ['id'] },
+  { name: 'equipo_integrantes', key: ['equipo_id', 'posicion'] },
   { name: 'grupos', key: ['id'] },
   { name: 'grupo_integrantes', key: ['grupo_id', 'posicion'] },
   { name: 'cuadros', key: ['competencia_id'] },
@@ -70,6 +83,11 @@ const TABLES = [
   { name: 'partidos', key: ['id'] },
   { name: 'sets', key: ['partido_id', 'numero'] },
   { name: 'tarjetas', key: ['partido_id', 'lado', 'orden'] },
+  { name: 'alineaciones', key: ['partido_id', 'lado', 'posicion'] },
+  { name: 'alineacion_dobles', key: ['partido_id', 'lado', 'orden'] },
+  { name: 'juegos', key: ['partido_id', 'numero'] },
+  { name: 'juego_sets', key: ['partido_id', 'juego', 'numero'] },
+  { name: 'juego_tarjetas', key: ['partido_id', 'juego', 'lado', 'orden'] },
   { name: 'programa_dias', key: ['id'] },
   { name: 'programa_filas', key: ['id'] },
   { name: 'programa_celdas', key: ['fila_id', 'mesa'] },
@@ -82,9 +100,18 @@ type Rows = Record<TableName, Map<string, Row>>;
 
 /** What a match has entered, to tell what changed (the audit trail). */
 interface MatchRecord {
-  result: { sets: SetScore[]; score: unknown; walkover: number | null } | null;
+  result: {
+    sets: SetScore[];
+    score: unknown;
+    walkover: number | null;
+    /** Encounters: the lineup and each match. */
+    lineup?: TeamLineup | null;
+    games?: unknown[];
+  } | null;
   schedule: MatchSchedule | null;
   cards: MatchCards | null;
+  /** Encounters: the cards of each match (by its number, from 1). */
+  gameCards?: Record<string, MatchCards>;
 }
 
 interface Snapshot {
@@ -135,23 +162,48 @@ function groupMatchNumber(counts: number[], groupIndex: number, matchIndex: numb
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
+/** Cards in one shape (to compare). */
+const cardsRecord = (cards: MatchCards): MatchCards => [
+  cards[0].map(({ card, reason }) => ({ card, reason })),
+  cards[1].map(({ card, reason }) => ({ card, reason })),
+];
+
 /** The record of what was entered for a match, in one shape (to compare). */
 function matchRecord(
   result: MatchResult | undefined,
   schedule: MatchSchedule | undefined,
   cards: MatchCards | undefined,
+  gameCards: (MatchCards | undefined)[],
 ): MatchRecord {
+  const encounter = isEncounter(result);
+  const ofGames = Object.fromEntries(
+    gameCards.flatMap((given, index) => (given ? [[String(index + 1), cardsRecord(given)]] : [])),
+  );
   return {
     result: result
-      ? { sets: result.sets, score: result.score ?? null, walkover: result.walkover ?? null }
+      ? {
+          sets: result.sets,
+          score: result.score ?? null,
+          walkover: result.walkover ?? null,
+          ...(encounter
+            ? {
+                lineup: result.lineup ?? null,
+                games: (result.games ?? []).map((game) =>
+                  game
+                    ? {
+                        sets: game.sets,
+                        score: game.score ?? null,
+                        walkover: game.walkover ?? null,
+                      }
+                    : null,
+                ),
+              }
+            : {}),
+        }
       : null,
     schedule: schedule ? { date: schedule.date, time: schedule.time, table: schedule.table } : null,
-    cards: cards
-      ? [
-          cards[0].map(({ card, reason }) => ({ card, reason })),
-          cards[1].map(({ card, reason }) => ({ card, reason })),
-        ]
-      : null,
+    cards: cards ? cardsRecord(cards) : null,
+    ...(Object.keys(ofGames).length > 0 ? { gameCards: ofGames } : {}),
   };
 }
 
@@ -169,6 +221,8 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
 
   const { settings } = tournament;
   const rules = settings.groupRules;
+  // Names are a copy: always as the teams are now.
+  nameTeams(tournament);
   const sportId = catalog.requireId(
     catalog.findSport(settings.sport),
     'un deporte',
@@ -206,6 +260,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     minutos_partido: tournament.program.minutes.match,
     minutos_grupo: tournament.program.minutes.group,
     ramas: settings.divisions,
+    sistema_equipos: settings.teamSystem,
   });
   const modalityId = (name: string) =>
     catalog.requireId(catalog.findModality(name), 'una modalidad', name);
@@ -305,11 +360,102 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     });
   });
 
-  /** The columns of a match's side: a player's or a pair's. */
-  const sideColumns = (side: 1 | 2, participant: Participant | null | undefined) => ({
-    [`lado_${String(side)}`]: participant && !isPair(participant) ? participant.id : null,
-    [`pareja_${String(side)}`]: participant && isPair(participant) ? participant.id : null,
+  tournament.teams.forEach((team, index) => {
+    put('equipos', {
+      id: team.id,
+      torneo_id: torneoId,
+      categoria_id: categoryId(team.category),
+      etiqueta: team.label,
+      nombre: team.name,
+      orden: index,
+    });
+    team.members.forEach((member, position) => {
+      put('equipo_integrantes', {
+        equipo_id: team.id,
+        posicion: position + 1,
+        inscripcion_id: member.id,
+      });
+    });
   });
+
+  /** The columns of a match's side: a player's, a pair's or a team's. */
+  const sideColumns = (side: 1 | 2, participant: Participant | null | undefined) => {
+    const of = (kind: 'player' | 'pair' | 'team') => {
+      if (!participant) return null;
+      const actual = isTeam(participant) ? 'team' : isPair(participant) ? 'pair' : 'player';
+      return actual === kind ? participant.id : null;
+    };
+    return {
+      [`lado_${String(side)}`]: of('player'),
+      [`pareja_${String(side)}`]: of('pair'),
+      [`equipo_${String(side)}`]: of('team'),
+    };
+  };
+
+  /** One match of an encounter: its row and its sets (nothing if nothing was entered). */
+  const addGame = (partidoId: string, numero: number, game: GameResult | null | undefined) => {
+    if (!game) return;
+    put('juegos', {
+      partido_id: partidoId,
+      numero,
+      sets_cargados: game.sets.length,
+      ausente: game.walkover === undefined ? null : game.walkover + 1,
+      con_marcador: game.score !== undefined,
+      marcador_1: game.score?.[0] ?? null,
+      marcador_2: game.score?.[1] ?? null,
+    });
+    game.sets.forEach(([first, second], index) => {
+      if (first === null && second === null) return;
+      put('juego_sets', {
+        partido_id: partidoId,
+        juego: numero,
+        numero: index + 1,
+        puntos_1: first,
+        puntos_2: second,
+      });
+    });
+  };
+
+  /** An encounter's lineup: each side's positions and doubles. */
+  const addLineup = (partidoId: string, lineup: TeamLineup | undefined) => {
+    lineup?.players.forEach((players, side) => {
+      players?.forEach((inscripcion, position) => {
+        put('alineaciones', {
+          partido_id: partidoId,
+          lado: side + 1,
+          posicion: position + 1,
+          inscripcion_id: inscripcion,
+        });
+      });
+    });
+    lineup?.doubles.forEach((players, side) => {
+      players?.forEach((inscripcion, order) => {
+        put('alineacion_dobles', {
+          partido_id: partidoId,
+          lado: side + 1,
+          orden: order + 1,
+          inscripcion_id: inscripcion,
+        });
+      });
+    });
+  };
+
+  /** The cards of a match (or, with `game`, of one match of an encounter). */
+  const addCards = (partidoId: string, cards: MatchCards | undefined, game?: number) => {
+    cards?.forEach((given, side) => {
+      given.forEach(({ card, reason }, order) => {
+        const row = {
+          partido_id: partidoId,
+          lado: side + 1,
+          orden: order + 1,
+          tipo: card,
+          razon: reason,
+        };
+        if (game === undefined) put('tarjetas', row);
+        else put('juego_tarjetas', { ...row, juego: game });
+      });
+    });
+  };
 
   /** A match: its row, its sets and cards, and what it has entered. */
   const addMatch = (
@@ -318,6 +464,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     result: MatchResult | undefined,
     schedule: MatchSchedule | undefined,
     cards: MatchCards | undefined,
+    gameCards: (MatchCards | undefined)[] = [],
   ) => {
     const id = idFor(ids, natural);
     put('partidos', {
@@ -338,19 +485,20 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
       if (first === null && second === null) return;
       put('sets', { partido_id: id, numero: index + 1, puntos_1: first, puntos_2: second });
     });
-    cards?.forEach((given, side) => {
-      given.forEach(({ card, reason }, order) => {
-        put('tarjetas', {
-          partido_id: id,
-          lado: side + 1,
-          orden: order + 1,
-          tipo: card,
-          razon: reason,
-        });
-      });
+    addCards(id, cards);
+    addLineup(id, result?.lineup);
+    result?.games?.forEach((game, index) => {
+      addGame(id, index + 1, game);
     });
-    matches.set(id, matchRecord(result, schedule, cards));
+    gameCards.forEach((given, index) => {
+      addCards(id, given, index + 1);
+    });
+    matches.set(id, matchRecord(result, schedule, cards, gameCards));
   };
+
+  /** Cards of each match of an encounter, by the encounter's own key. */
+  const gameCardsOf = (stage: CategoryStage, key: string) =>
+    Array.from({ length: ENCOUNTER_GAMES }, (_, game) => stage.cards[gameCardKey(key, game)]);
 
   /** State and winner of a match from what was entered (both sides known). */
   const outcome = (result: MatchResult | undefined, matchRules = rules) => {
@@ -375,12 +523,14 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
         nombre: group.name,
         orden_desempate: group.tieOrder ?? null,
       });
-      group.players.forEach((player, position) => {
+      group.players.forEach((member, position) => {
+        const team = isTeam(member);
         put('grupo_integrantes', {
           grupo_id: id,
           competencia_id: competition.id,
           posicion: position + 1,
-          inscripcion_id: player.id,
+          inscripcion_id: team ? null : member.id,
+          equipo_id: team ? member.id : null,
         });
       });
       return id;
@@ -407,6 +557,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
           result,
           stage.schedule[key],
           stage.cards[key],
+          gameCardsOf(stage, key),
         );
       });
     });
@@ -461,6 +612,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
         result,
         stage.schedule[schedule],
         stage.cards[schedule],
+        gameCardsOf(stage, schedule),
       );
     };
     let before = 0;
@@ -540,6 +692,18 @@ interface TournamentRow {
   minutos_partido: number;
   minutos_grupo: number;
   ramas: Division[];
+  sistema_equipos: TeamSystem;
+}
+
+/** A match of an encounter as stored. */
+interface GameRow {
+  partido_id: string;
+  numero: number;
+  sets_cargados: number;
+  ausente: 1 | 2 | null;
+  con_marcador: boolean;
+  marcador_1: number | null;
+  marcador_2: number | null;
 }
 
 interface TournamentData {
@@ -574,6 +738,8 @@ interface TournamentData {
     etiqueta: string | null;
   }[];
   pareja_integrantes: { pareja_id: string; inscripcion_id: string }[];
+  equipos: { id: string; categoria_id: number; etiqueta: string | null; nombre: string }[];
+  equipo_integrantes: { equipo_id: string; inscripcion_id: string }[];
   grupos: {
     id: string;
     competencia_id: string;
@@ -581,7 +747,11 @@ interface TournamentData {
     nombre: string;
     orden_desempate: string[] | null;
   }[];
-  grupo_integrantes: { grupo_id: string; inscripcion_id: string }[];
+  grupo_integrantes: {
+    grupo_id: string;
+    inscripcion_id: string | null;
+    equipo_id: string | null;
+  }[];
   cuadros: { competencia_id: string; tamano: number; avisos: string[] }[];
   cuadro_posiciones: {
     competencia_id: string;
@@ -610,6 +780,23 @@ interface TournamentData {
   }[];
   sets: { partido_id: string; numero: number; puntos_1: number | null; puntos_2: number | null }[];
   tarjetas: { partido_id: string; lado: 1 | 2; tipo: MatchCard; razon: string | null }[];
+  alineaciones: { partido_id: string; lado: 1 | 2; posicion: number; inscripcion_id: string }[];
+  alineacion_dobles: { partido_id: string; lado: 1 | 2; inscripcion_id: string }[];
+  juegos: GameRow[];
+  juego_sets: {
+    partido_id: string;
+    juego: number;
+    numero: number;
+    puntos_1: number | null;
+    puntos_2: number | null;
+  }[];
+  juego_tarjetas: {
+    partido_id: string;
+    juego: number;
+    lado: 1 | 2;
+    tipo: MatchCard;
+    razon: string | null;
+  }[];
   programa_dias: { id: string; clave: string; fecha: string }[];
   programa_filas: {
     id: string;
@@ -647,7 +834,7 @@ const TOURNAMENT_DATA = `SELECT
            fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin, lugar, mesas,
            tamano_grupo, clasificados_por_grupo, sembrado, puntuacion, sets_grupo, sets_llaves,
            puntos_set, margen_set, puntos_victoria, puntos_derrota, puntos_wo, tercer_puesto,
-           minutos_partido, minutos_grupo, ramas
+           minutos_partido, minutos_grupo, ramas, sistema_equipos
     FROM torneos WHERE id = $1) x) AS torneo,
   ${list('SELECT modalidad_id, orden FROM torneo_modalidades WHERE torneo_id = $1', 'x.orden')} AS modalidades,
   ${list('SELECT id, modalidad_id, categoria_id, rama, orden, codigo FROM competencias WHERE torneo_id = $1', 'x.orden')} AS competencias,
@@ -669,8 +856,14 @@ const TOURNAMENT_DATA = `SELECT
      JOIN parejas p ON p.id = r.pareja_id WHERE p.torneo_id = $1`,
     'x.pareja_id, x.posicion',
   )} AS pareja_integrantes,
+  ${list('SELECT id, categoria_id, etiqueta, nombre, orden FROM equipos WHERE torneo_id = $1', 'x.orden')} AS equipos,
+  ${list(
+    `SELECT r.equipo_id, r.posicion, r.inscripcion_id FROM equipo_integrantes r
+     JOIN equipos e ON e.id = r.equipo_id WHERE e.torneo_id = $1`,
+    'x.equipo_id, x.posicion',
+  )} AS equipo_integrantes,
   ${list(`SELECT id, competencia_id, numero, nombre, orden_desempate FROM grupos WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.numero')} AS grupos,
-  ${list(`SELECT grupo_id, posicion, inscripcion_id FROM grupo_integrantes WHERE ${OF_COMPETITIONS}`, 'x.grupo_id, x.posicion')} AS grupo_integrantes,
+  ${list(`SELECT grupo_id, posicion, inscripcion_id, equipo_id FROM grupo_integrantes WHERE ${OF_COMPETITIONS}`, 'x.grupo_id, x.posicion')} AS grupo_integrantes,
   ${list(`SELECT competencia_id, tamano, avisos FROM cuadros WHERE ${OF_COMPETITIONS}`, 'x.competencia_id')} AS cuadros,
   ${list(`SELECT competencia_id, posicion, tipo, grupo_id, puesto, pareja_id FROM cuadro_posiciones WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.posicion')} AS cuadro_posiciones,
   ${list(
@@ -682,6 +875,16 @@ const TOURNAMENT_DATA = `SELECT
   )} AS partidos,
   ${list(`SELECT r.partido_id, r.numero, r.puntos_1, r.puntos_2 FROM sets r ${MATCHES_OF}`, 'x.partido_id, x.numero')} AS sets,
   ${list(`SELECT r.partido_id, r.lado, r.orden, r.tipo, r.razon FROM tarjetas r ${MATCHES_OF}`, 'x.partido_id, x.lado, x.orden')} AS tarjetas,
+  ${list(`SELECT r.partido_id, r.lado, r.posicion, r.inscripcion_id FROM alineaciones r ${MATCHES_OF}`, 'x.partido_id, x.lado, x.posicion')} AS alineaciones,
+  ${list(`SELECT r.partido_id, r.lado, r.orden, r.inscripcion_id FROM alineacion_dobles r ${MATCHES_OF}`, 'x.partido_id, x.lado, x.orden')} AS alineacion_dobles,
+  ${list(
+    `SELECT r.partido_id, r.numero, r.sets_cargados, r.ausente, r.con_marcador, r.marcador_1,
+            r.marcador_2
+     FROM juegos r ${MATCHES_OF}`,
+    'x.partido_id, x.numero',
+  )} AS juegos,
+  ${list(`SELECT r.partido_id, r.juego, r.numero, r.puntos_1, r.puntos_2 FROM juego_sets r ${MATCHES_OF}`, 'x.partido_id, x.juego, x.numero')} AS juego_sets,
+  ${list(`SELECT r.partido_id, r.juego, r.lado, r.orden, r.tipo, r.razon FROM juego_tarjetas r ${MATCHES_OF}`, 'x.partido_id, x.juego, x.lado, x.orden')} AS juego_tarjetas,
   ${list('SELECT id, clave, orden, fecha::text AS fecha FROM programa_dias WHERE torneo_id = $1', 'x.orden')} AS programa_dias,
   ${list(
     `SELECT f.id, f.dia_id, f.clave, f.orden, to_char(f.inicio, 'HH24:MI') AS inicio,
@@ -794,6 +997,26 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
     ];
   });
 
+  const membersOfTeam = groupBy(data.equipo_integrantes, (member) => member.equipo_id);
+  const teams = data.equipos.flatMap((entry): Team[] => {
+    const members = (membersOfTeam.get(entry.id) ?? []).flatMap((member) => {
+      const player = playerById.get(member.inscripcion_id);
+      return player ? [player] : [];
+    });
+    if (members.length === 0) return [];
+    return [
+      {
+        id: entry.id,
+        modality: TEAM_MODALITY,
+        category: catalog.categoryName(entry.categoria_id),
+        label: entry.etiqueta,
+        name: entry.nombre,
+        members,
+      },
+    ];
+  });
+  const teamById = new Map(teams.map((team) => [team.id, team]));
+
   const groupNumber = new Map(data.grupos.map((group) => [group.id, group.numero]));
   const membersOf = groupBy(data.grupo_integrantes, (member) => member.grupo_id);
   const groupsOf = groupBy(data.grupos, (group) => group.competencia_id);
@@ -802,6 +1025,54 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
   const matchesOf = groupBy(data.partidos, (match) => match.competencia_id);
   const setsOf = groupBy(data.sets, (set) => set.partido_id);
   const cardsOf = groupBy(data.tarjetas, (card) => card.partido_id);
+  const lineupOf = groupBy(data.alineaciones, (entry) => entry.partido_id);
+  const doublesOf = groupBy(data.alineacion_dobles, (entry) => entry.partido_id);
+  const gamesOf = groupBy(data.juegos, (game) => game.partido_id);
+  const gameSetsOf = groupBy(data.juego_sets, (set) => `${set.partido_id}|${String(set.juego)}`);
+  const gameCardsOfMatch = groupBy(data.juego_tarjetas, (card) => card.partido_id);
+
+  /** Cards as stored, by side. */
+  const sidesOf = (given: { lado: 1 | 2; tipo: MatchCard; razon: string | null }[]) => {
+    const sides: MatchCards = [[], []];
+    for (const card of given) {
+      sides[card.lado - 1].push({ card: card.tipo, reason: card.razon } satisfies GivenCard);
+    }
+    return sides;
+  };
+
+  /** An encounter's lineup and matches as stored. */
+  const encounterOf = (partidoId: string): Pick<MatchResult, 'lineup' | 'games'> => {
+    const sideOf = (rows: { lado: 1 | 2; inscripcion_id: string }[], lado: 1 | 2) => {
+      const ids = rows.filter((row) => row.lado === lado).map((row) => row.inscripcion_id);
+      return ids.length > 0 ? ids : null;
+    };
+    const lineupRows = lineupOf.get(partidoId) ?? [];
+    const doublesRows = doublesOf.get(partidoId) ?? [];
+    const pair = (ids: string[] | null): [string, string] | null => {
+      const first = ids?.at(0);
+      const second = ids?.at(1);
+      return first !== undefined && second !== undefined ? [first, second] : null;
+    };
+    const lineup: TeamLineup = {
+      players: [sideOf(lineupRows, 1), sideOf(lineupRows, 2)],
+      doubles: [pair(sideOf(doublesRows, 1)), pair(sideOf(doublesRows, 2))],
+    };
+    const given = lineup.players.some(Boolean) || lineup.doubles.some(Boolean);
+    const games: (GameResult | null)[] = [];
+    for (const game of gamesOf.get(partidoId) ?? []) {
+      const sets = Array.from({ length: game.sets_cargados }, (): SetScore => [null, null]);
+      for (const set of gameSetsOf.get(`${partidoId}|${String(game.numero)}`) ?? []) {
+        sets[set.numero - 1] = [set.puntos_1, set.puntos_2];
+      }
+      while (games.length < game.numero - 1) games.push(null);
+      games.push({
+        sets,
+        ...(game.con_marcador ? { score: [game.marcador_1, game.marcador_2] } : {}),
+        ...(game.ausente === null ? {} : { walkover: game.ausente === 1 ? 0 : 1 }),
+      });
+    }
+    return { ...(given ? { lineup } : {}), games };
+  };
 
   const stages: Partial<Record<string, CategoryStage>> = {};
   for (const competition of competitions) {
@@ -809,13 +1080,18 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
     const bracket = bracketOf.get(competition.id);
     if (groupRows.length === 0 && !bracket) continue;
 
-    const groups = groupRows.map((group): Group => {
+    const groups = groupRows.map((group): Group<Participant> => {
       ids.set(`g:${competition.natural}:${String(group.numero)}`, group.id);
       return {
         name: group.nombre,
-        players: (membersOf.get(group.id) ?? []).flatMap((member) => {
-          const player = playerById.get(member.inscripcion_id);
-          return player ? [player] : [];
+        players: (membersOf.get(group.id) ?? []).flatMap((member): Participant[] => {
+          const participant =
+            member.equipo_id !== null
+              ? teamById.get(member.equipo_id)
+              : member.inscripcion_id !== null
+                ? playerById.get(member.inscripcion_id)
+                : undefined;
+          return participant ? [participant] : [];
         }),
         ...(group.orden_desempate === null ? {} : { tieOrder: group.orden_desempate }),
       };
@@ -865,6 +1141,8 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
           sets,
           ...(match.con_marcador ? { score: [match.marcador_1, match.marcador_2] } : {}),
           ...(match.ausente === null ? {} : { walkover: match.ausente === 1 ? 0 : 1 }),
+          // In Equipos every result is an encounter (`games`, even if none entered).
+          ...(isTeamCompetition(competition) ? encounterOf(match.id) : {}),
         };
         (inGroup ? results : knockoutResults)[`${String(first)}-${String(match.posicion)}`] =
           result;
@@ -873,13 +1151,10 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
         schedule[key] = { date: match.fecha, time: match.hora, table: match.mesa };
       }
       const given = cardsOf.get(match.id);
-      if (given) {
-        const sides: MatchCards = [[], []];
-        for (const card of given) {
-          sides[card.lado - 1].push({ card: card.tipo, reason: card.razon } satisfies GivenCard);
-        }
-        cards[key] = sides;
-      }
+      if (given) cards[key] = sidesOf(given);
+      const byGame = groupBy(gameCardsOfMatch.get(match.id) ?? [], (card) => card.juego);
+      for (const [game, gameCards] of byGame)
+        cards[gameCardKey(key, game - 1)] = sidesOf(gameCards);
     }
 
     stages[competition.key] = {
@@ -959,9 +1234,11 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
       },
       knockoutSetsPerMatch: row.sets_llaves,
       thirdPlaceMatch: row.tercer_puesto,
+      teamSystem: row.sistema_equipos,
     },
     players,
     pairs,
+    teams,
     stages,
     program: { days, minutes: { match: row.minutos_partido, group: row.minutos_grupo } },
     eventCodes,
@@ -1121,6 +1398,21 @@ export async function saveTournamentRows(
         event(
           'pareja',
           String(now.pareja_id),
+          'integrante',
+          { posicion: was.posicion, inscripcion_id: was.inscripcion_id },
+          { posicion: now.posicion, inscripcion_id: now.inscripcion_id },
+        ),
+      );
+    }
+  }
+  // A player replaced in a team (the team keeps its place in its group).
+  for (const [key, now] of after.rows.equipo_integrantes) {
+    const was = before.rows.equipo_integrantes.get(key);
+    if (was && was.inscripcion_id !== now.inscripcion_id) {
+      events.push(
+        event(
+          'equipo',
+          String(now.equipo_id),
           'integrante',
           { posicion: was.posicion, inscripcion_id: was.inscripcion_id },
           { posicion: now.posicion, inscripcion_id: now.inscripcion_id },

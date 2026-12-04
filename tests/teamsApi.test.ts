@@ -1,0 +1,525 @@
+// Teams (Equipos) through the API: formed from the federation's codes (column TEAM) on import,
+// by hand, changed and dissolved; their groups; and each encounter, with the lineup and doubles
+// the captains hand in and its five matches, kept in the database. Run with: npm test
+
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { startTestApp, testDatabase } from './testApp.ts';
+
+const OWNER = { name: 'Ana', email: 'ana@club.test', password: 'clave-de-ana' };
+
+let api = '';
+let auth = '';
+let close: () => Promise<void> = () => Promise.resolve();
+
+before(async () => {
+  process.env.ACCOUNTS = JSON.stringify([OWNER]);
+  const database = await testDatabase();
+  const app = await startTestApp(database);
+  api = app.api;
+  close = async () => {
+    await app.stop();
+    await database.close();
+  };
+  const response = await fetch(`${api}/sesion`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(OWNER),
+  });
+  auth = `Bearer ${((await response.json()) as { token: string }).token}`;
+});
+after(async () => {
+  await close();
+});
+
+async function request(method: string, path: string, data?: unknown) {
+  const response = await fetch(`${api}/torneos${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: auth },
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  });
+  return { status: response.status, data: (await response.json()) as Record<string, unknown> };
+}
+
+interface PlayerData {
+  id: string;
+  name: string;
+  modalities: { individual: boolean; team: string | null };
+}
+interface TeamData {
+  id: string;
+  name: string;
+  category: string;
+  label: string | null;
+  members: PlayerData[];
+}
+interface SummaryData {
+  sets: [number, number];
+  finished: boolean;
+  winner: 0 | 1 | null;
+}
+interface EncounterData {
+  system: string;
+  lineup: {
+    players: [string[] | null, string[] | null];
+    doubles: [string[] | null, string[] | null];
+  };
+  games: {
+    labels: [string, string];
+    players: [string[] | null, string[] | null];
+    summary: SummaryData;
+    skipped: boolean;
+    cards: [{ card: string }[], { card: string }[]];
+  }[];
+}
+interface MatchData {
+  players: [number, number];
+  summary: SummaryData;
+  encounter: EncounterData | null;
+}
+interface KnockoutMatchData {
+  entrants: [{ kind: string; player?: TeamData }, { kind: string; player?: TeamData }];
+  summary: SummaryData;
+  encounter: EncounterData | null;
+}
+interface CategoryData {
+  name: string;
+  registered: number;
+  teams: TeamData[];
+  groupStage: {
+    groups: { players: TeamData[]; matches: MatchData[]; complete: boolean }[];
+  } | null;
+  knockout: { rounds: KnockoutMatchData[][]; champion: TeamData | null } | null;
+  finished: boolean;
+}
+interface ViewData {
+  settings: { teamSystem: string; teamSystemLocked: boolean };
+  players: PlayerData[];
+  teams: TeamData[];
+  categories: CategoryData[];
+}
+
+const settings = {
+  name: 'Nacional por equipos',
+  sport: 'Tenis de mesa',
+  format: 'Grupos + eliminación',
+  modalities: ['Individual', 'Equipos'],
+  categories: ['Sub 15'],
+  divisions: ['Masculino', 'Femenino'],
+  startDate: '2026-12-05',
+  endDate: null,
+  location: '',
+  tables: 4,
+  defaultGroupSize: 3,
+  seeded: true,
+  setsPerMatch: 5,
+  knockoutSetsPerMatch: 5,
+  pointsWin: 2,
+  pointsLoss: 1,
+  pointsWalkover: 0,
+};
+
+const id = '/nacional-por-equipos';
+const key = 'Equipos · Sub 15 · Masculino';
+const stage = `${id}/categorias/${encodeURIComponent(key)}`;
+
+const competition = (view: ViewData) => {
+  const found = view.categories.find((entry) => entry.name === key);
+  assert.ok(found, `no está la competencia ${key}`);
+  return found;
+};
+const teamNamed = (view: ViewData, name: string) => {
+  const found = view.teams.find((team) => team.name === name);
+  assert.ok(found, `no está el equipo ${name}`);
+  return found;
+};
+const playerNamed = (view: ViewData, name: string) => {
+  const found = view.players.find((player) => player.name === name);
+  assert.ok(found, `${name} no está inscrito`);
+  return found;
+};
+const ids = (team: TeamData) => team.members.map((member) => member.id);
+
+describe('Equipos', () => {
+  let view: ViewData;
+
+  it('al importar, la columna TEAM forma los equipos (misma liga, categoría y código)', async () => {
+    assert.equal((await request('POST', '', settings)).status, 201);
+    const row = (name: string, league: string, gender: string, team: string, ranking: number) => [
+      name,
+      league,
+      gender,
+      team,
+      '',
+      'Sub 15',
+      String(ranking),
+    ];
+    const rows = [
+      ['NOMBRE', 'LIGA', 'GENERO', 'TEAM', 'IND', 'CATEG', 'RANKING'],
+      // A1 plays individual too.
+      ['A1', 'ANTIOQUIA', 'M', '101', 'X', 'Sub 15', '900'],
+      row('A2', 'ANTIOQUIA', 'M', '101', 800),
+      row('A3', 'ANTIOQUIA', 'M', '101', 700),
+      row('A4', 'ANTIOQUIA', 'M', '102', 600),
+      row('A5', 'ANTIOQUIA', 'M', '102', 500),
+      row('A6', 'ANTIOQUIA', 'M', '102', 400),
+      row('C1', 'CALDAS', 'M', '101', 850),
+      row('C2', 'CALDAS', 'M', '101', 750),
+      row('C3', 'CALDAS', 'M', '101', 650),
+      row('C4', 'CALDAS', 'M', '101', 100),
+      row('B1', 'BOGOTÁ', 'M', '101', 300),
+      row('B2', 'BOGOTÁ', 'M', '101', 200),
+      row('B3', 'BOGOTÁ', 'M', '101', 100),
+      row('M1', 'META', 'M', '101', 90),
+      row('M2', 'META', 'M', '101', 80),
+      row('M3', 'META', 'M', '101', 70),
+      row('V1', 'VALLE', 'M', '101', 60),
+      row('V2', 'VALLE', 'M', '101', 50),
+      row('V3', 'VALLE', 'M', '101', 40),
+      // Too few for the Olympic system: no team.
+      row('R1', 'RISARALDA', 'M', '101', 30),
+      row('R2', 'RISARALDA', 'M', '101', 20),
+      // Men and women together: no team.
+      row('F1', 'ANTIOQUIA', 'F', '201', 10),
+      row('F2', 'ANTIOQUIA', 'F', '201', 10),
+      row('F3', 'ANTIOQUIA', 'M', '201', 10),
+    ];
+    const url = `${id}/participantes/importar`;
+    const preview = await request('POST', url, { rows, dryRun: true });
+    assert.deepEqual(preview.data.errors, []);
+    assert.equal((preview.data.teams as unknown[]).length, 6);
+    const notices = preview.data.teamNotices as string[];
+    assert.equal(notices.length, 2);
+    assert.match(notices.join(' '), /RISARALDA.*de 3 a 4 jugadores/);
+    assert.match(notices.join(' '), /no hay equipos mixtos/);
+
+    const imported = await request('POST', url, { rows });
+    assert.equal(imported.status, 201);
+    view = (imported.data as { view: ViewData }).view;
+    // Players of teams only are registered too (without individual).
+    assert.equal(view.players.length, 24);
+    assert.deepEqual(playerNamed(view, 'A2').modalities, {
+      individual: false,
+      doubles: null,
+      mixed: null,
+      team: '101',
+    });
+    // Named by their delegation, numbered when it has more than one.
+    assert.deepEqual(view.teams.map((team) => team.name).toSorted(), [
+      'ANTIOQUIA',
+      'ANTIOQUIA 2',
+      'BOGOTÁ',
+      'CALDAS',
+      'META',
+      'VALLE',
+    ]);
+    assert.deepEqual(
+      teamNamed(view, 'CALDAS').members.map((member) => member.name),
+      ['C1', 'C2', 'C3', 'C4'],
+    );
+    assert.equal(competition(view).registered, 6);
+    // Teams are men's or women's: no Mixto competition.
+    assert.ok(view.categories.some((entry) => entry.name === 'Equipos · Sub 15 · Femenino'));
+  });
+
+  it('equipos a mano: se forman, se cambian y se disuelven con sus reglas', async () => {
+    const [r1, r2, f1, f2, f3] = ['R1', 'R2', 'F1', 'F2', 'F3'].map(
+      (name) => playerNamed(view, name).id,
+    );
+    // Two players are too few in the Olympic system; men and women don't mix.
+    assert.equal((await request('POST', `${id}/equipos`, { playerIds: [r1, r2] })).status, 400);
+    const mixed = await request('POST', `${id}/equipos`, { playerIds: [f1, f2, f3] });
+    assert.equal(mixed.status, 400);
+    assert.match(String(mixed.data.error), /no hay equipos mixtos/);
+    // A player plays in one team only.
+    const a1 = playerNamed(view, 'A1').id;
+    const taken = await request('POST', `${id}/equipos`, { playerIds: [r1, r2, a1] });
+    assert.equal(taken.status, 409);
+    assert.match(String(taken.data.error), /A1 ya juega en el equipo ANTIOQUIA/);
+
+    // In Corbillon two are enough; back to Olympic, that team no longer fits.
+    const corbillon = await request('PUT', `${id}/configuracion`, {
+      ...settings,
+      teamSystem: 'corbillon',
+    });
+    assert.equal(corbillon.status, 200);
+    const added = await request('POST', `${id}/equipos`, { playerIds: [r1, r2] });
+    assert.equal(added.status, 201);
+    const team = (added.data as { added: TeamData }).added;
+    const back = await request('PUT', `${id}/configuracion`, {
+      ...settings,
+      teamSystem: 'olimpico',
+    });
+    assert.equal(back.status, 409);
+    assert.match(String(back.data.error), /RISARALDA/);
+    assert.equal(
+      (await request('PUT', `${id}/configuracion`, { ...settings, teamSystem: 'x' })).status,
+      400,
+    );
+    // Dissolved, the Olympic system can come back.
+    assert.equal((await request('DELETE', `${id}/equipos/${team.id}`)).status, 200);
+    const olympic = await request('PUT', `${id}/configuracion`, settings);
+    assert.equal(olympic.status, 200);
+    // Left out, the system is kept.
+    assert.equal((olympic.data as unknown as ViewData).settings.teamSystem, 'corbillon');
+    const restored = await request('PUT', `${id}/configuracion`, {
+      ...settings,
+      teamSystem: 'olimpico',
+    });
+    view = restored.data as unknown as ViewData;
+    assert.equal(view.settings.teamSystem, 'olimpico');
+
+    // A replacement: R1 takes the place of A3 in ANTIOQUIA.
+    const antioquia = teamNamed(view, 'ANTIOQUIA');
+    const replaced = await request('PUT', `${id}/equipos/${antioquia.id}`, {
+      playerIds: [...ids(antioquia).slice(0, 2), r1],
+    });
+    assert.equal(replaced.status, 200);
+    view = replaced.data as unknown as ViewData;
+    const changed = view.teams.find((entry) => entry.id === antioquia.id);
+    assert.deepEqual(
+      changed?.members.map((member) => member.name),
+      ['A1', 'A2', 'R1'],
+    );
+    // R1 is RISARALDA: the team is named after both delegations, and the other ANTIOQUIA team
+    // no longer needs a number.
+    assert.equal(changed.name, 'ANTIOQUIA / RISARALDA');
+    assert.ok(view.teams.some((entry) => entry.name === 'ANTIOQUIA' && entry.id !== antioquia.id));
+    // Undone.
+    const undone = await request('PUT', `${id}/equipos/${antioquia.id}`, {
+      playerIds: ids(antioquia),
+    });
+    view = undone.data as unknown as ViewData;
+    assert.deepEqual(
+      teamNamed(view, 'ANTIOQUIA').members.map((member) => member.name),
+      ['A1', 'A2', 'A3'],
+    );
+    assert.ok(view.teams.some((entry) => entry.name === 'ANTIOQUIA 2'));
+
+    // Removing a player leaves the team with fewer: under the minimum, it is dissolved.
+    const bogota = teamNamed(view, 'BOGOTÁ');
+    const removed = await request('DELETE', `${id}/participantes/${playerNamed(view, 'B3').id}`);
+    view = removed.data as unknown as ViewData;
+    assert.ok(!view.teams.some((entry) => entry.id === bogota.id));
+    // B1 and B2 still have their code 101, but two don't make a team.
+    const formed = await request('POST', `${id}/equipos/desde-etiquetas`);
+    assert.equal(formed.data.formed, 0);
+    assert.match((formed.data.warnings as string[]).join(' '), /BOGOTÁ.*B1, B2/);
+    // By hand, with a new player.
+    const b4 = await request('POST', `${id}/participantes`, {
+      name: 'B4',
+      delegation: 'BOGOTÁ',
+      gender: 'M',
+      category: 'Sub 15',
+      ranking: 100,
+      individual: false,
+    });
+    assert.equal(b4.status, 201);
+    view = (b4.data as { view: ViewData }).view;
+    const [b1, b2, b4Id] = ['B1', 'B2', 'B4'].map((name) => playerNamed(view, name).id);
+    const made = await request('POST', `${id}/equipos`, { playerIds: [b1, b2, b4Id] });
+    assert.equal(made.status, 201);
+    view = (made.data as { view: ViewData }).view;
+    assert.deepEqual(
+      teamNamed(view, 'BOGOTÁ').members.map((member) => member.name),
+      ['B1', 'B2', 'B4'],
+    );
+    assert.equal(teamNamed(view, 'BOGOTÁ').label, null);
+  });
+
+  it('los equipos se sortean en grupos como en individual, y el sistema queda fijo', async () => {
+    const drawn = await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
+    assert.equal(drawn.status, 200);
+    view = drawn.data as unknown as ViewData;
+    const groups = competition(view).groupStage?.groups ?? [];
+    assert.equal(groups.length, 2);
+    // Seeds head their groups: ANTIOQUIA (900+800+700) and CALDAS (850+750+650).
+    assert.deepEqual(groups.map((group) => group.players[0]?.name).toSorted(), [
+      'ANTIOQUIA',
+      'CALDAS',
+    ]);
+    // The two ANTIOQUIA teams are apart.
+    for (const group of groups) {
+      assert.ok(group.players.filter((team) => team.name.startsWith('ANTIOQUIA')).length <= 1);
+    }
+    assert.equal(view.settings.teamSystemLocked, true);
+    const change = await request('PUT', `${id}/configuracion`, {
+      ...settings,
+      teamSystem: 'corbillon',
+    });
+    assert.equal(change.status, 409);
+    // A team in its groups can't be dissolved, nor lose a player.
+    const antioquia = teamNamed(view, 'ANTIOQUIA');
+    assert.equal((await request('DELETE', `${id}/equipos/${antioquia.id}`)).status, 409);
+    const a2 = playerNamed(view, 'A2').id;
+    assert.equal((await request('DELETE', `${id}/participantes/${a2}`)).status, 409);
+  });
+
+  it('un encuentro: alineación, dobles y sus partidos hasta que un equipo gana 3', async () => {
+    const target = { phase: 'groups', groupIndex: 0, matchIndex: 0 };
+    const match = competition(view).groupStage?.groups[0]?.matches[0];
+    const group = competition(view).groupStage?.groups[0];
+    assert.ok(match && group);
+    const home = group.players.at(match.players[0]);
+    const away = group.players.at(match.players[1]);
+    assert.ok(home && away);
+    // Olympic: A–X, B–Y, doubles, A or B–Z, C–X or Y.
+    assert.deepEqual(
+      match.encounter?.games.map((game) => game.labels.join(' – ')),
+      ['A – X', 'B – Y', 'C / A o B – Z / X o Y', 'A o B – Z', 'C – X o Y'],
+    );
+
+    // Entered match by match, not as one match.
+    const single = await request('PUT', `${stage}/grupos/0/partidos/0/sets/0`, {
+      side: 0,
+      value: 11,
+    });
+    assert.equal(single.status, 409);
+    // Nobody to play yet.
+    const early = await request('PUT', `${stage}/encuentros/partidos/0/sets/0`, {
+      ...target,
+      side: 0,
+      value: 11,
+    });
+    assert.equal(early.status, 409);
+
+    const [a, b, c] = ids(home);
+    const [x, y, z] = ids(away);
+    assert.ok(a && b && c && x && y && z);
+    const lineup = (side: number, players: string[] | null) =>
+      request('PUT', `${stage}/encuentros/alineacion`, { ...target, side, players });
+    assert.equal((await lineup(0, [a, b])).status, 400);
+    assert.equal((await lineup(0, [a, b, x])).status, 400);
+    assert.equal((await lineup(0, [a, b, c])).status, 200);
+    assert.equal((await lineup(1, [x, y, z])).status, 200);
+
+    const set = (game: number, setIndex: number, side: number, value: number) =>
+      request('PUT', `${stage}/encuentros/partidos/${String(game)}/sets/${String(setIndex)}`, {
+        ...target,
+        side,
+        value,
+      });
+    // The home team wins match 1 (A–X) 3-0.
+    for (const setIndex of [0, 1, 2]) {
+      assert.equal((await set(0, setIndex, 0, 11)).status, 200);
+      assert.equal((await set(0, setIndex, 1, 5)).status, 200);
+    }
+    // Match 2 (B–Y): the away player doesn't show up.
+    const walkover = await request('PUT', `${stage}/encuentros/partidos/1/wo`, {
+      ...target,
+      absent: 1,
+    });
+    assert.equal(walkover.status, 200);
+    // The doubles need each team's pair: C with A or B.
+    assert.equal((await set(2, 0, 0, 11)).status, 409);
+    const doubles = (side: number, players: string[] | null) =>
+      request('PUT', `${stage}/encuentros/dobles`, { ...target, side, players });
+    assert.equal((await doubles(0, [a, b])).status, 400);
+    assert.equal((await doubles(0, [c, a])).status, 200);
+    assert.equal((await doubles(1, [z, y])).status, 200);
+    // A match with results keeps its players: A and B can't swap now.
+    const swap = await lineup(0, [b, a, c]);
+    assert.equal(swap.status, 409);
+    assert.match(String(swap.data.error), /partido 1 ya tiene resultados/);
+
+    // Cards in an encounter are given in one of its matches.
+    const cardsUrl = `${stage}/tarjetas`;
+    assert.equal(
+      (await request('PUT', cardsUrl, { ...target, side: 0, cards: ['A'] })).status,
+      400,
+    );
+    const card = await request('PUT', cardsUrl, { ...target, side: 0, cards: ['A'], game: 2 });
+    assert.equal(card.status, 200);
+
+    // The doubles: 3-1 for the home team, which wins the encounter 3-0.
+    for (const [setIndex, points] of [
+      [0, [11, 7]],
+      [1, [9, 11]],
+      [2, [11, 8]],
+      [3, [12, 10]],
+    ] as const) {
+      await set(2, setIndex, 0, points[0]);
+      await set(2, setIndex, 1, points[1]);
+    }
+    const decided = await set(3, 0, 0, 11);
+    assert.equal(decided.status, 409);
+    assert.match(String(decided.data.error), /ya está decidido/);
+
+    // Read back from the database.
+    const read = (await request('GET', id)).data as unknown as ViewData;
+    const stored = competition(read).groupStage?.groups[0]?.matches[0];
+    assert.ok(stored?.encounter);
+    assert.deepEqual(stored.summary.sets, [3, 0]);
+    assert.equal(stored.summary.winner, 0);
+    assert.deepEqual(stored.encounter.lineup, {
+      players: [
+        [a, b, c],
+        [x, y, z],
+      ],
+      doubles: [
+        [c, a],
+        [z, y],
+      ],
+    });
+    const games = stored.encounter.games;
+    assert.deepEqual(
+      games.map((game) => game.summary.winner),
+      [0, 0, 0, null, null],
+    );
+    assert.deepEqual(
+      games.map((game) => game.skipped),
+      [false, false, false, true, true],
+    );
+    // Match 4 is the one of A and B who didn't play the doubles (B) against Z.
+    assert.deepEqual(games[3]?.players, [[b], [z]]);
+    assert.deepEqual(games[2]?.players, [
+      [c, a],
+      [z, y],
+    ]);
+    assert.deepEqual(
+      games[2]?.cards[0].map((given) => given.card),
+      ['A'],
+    );
+  });
+
+  it('un W.O. de equipo da el encuentro 3-0; con los grupos terminados se sortean las llaves', async () => {
+    const groups = competition(view).groupStage?.groups ?? [];
+    // Every other encounter: the second team doesn't show up.
+    for (const [groupIndex, group] of groups.entries()) {
+      for (const [matchIndex] of group.matches.entries()) {
+        if (groupIndex === 0 && matchIndex === 0) continue;
+        const url = `${stage}/grupos/${String(groupIndex)}/partidos/${String(matchIndex)}/wo`;
+        assert.equal((await request('PUT', url, { absent: 1 })).status, 200);
+      }
+    }
+    const read = (await request('GET', id)).data as unknown as ViewData;
+    const finished = competition(read).groupStage?.groups ?? [];
+    assert.ok(finished.every((group) => group.complete));
+    assert.deepEqual(finished[0]?.matches[1]?.summary.sets, [3, 0]);
+
+    const knockout = await request('POST', `${stage}/llaves/sorteo`);
+    assert.equal(knockout.status, 200);
+    view = knockout.data as unknown as ViewData;
+    const semifinal = competition(view).knockout?.rounds[0]?.[0];
+    assert.ok(semifinal);
+    assert.ok(semifinal.encounter);
+    const home = semifinal.entrants[0].player;
+    const away = semifinal.entrants[1].player;
+    assert.ok(home && away);
+    // The lineup of a knockout encounter, by the same routes.
+    const target = { phase: 'knockout', round: 0, matchIndex: 0 };
+    const lineup = await request('PUT', `${stage}/encuentros/alineacion`, {
+      ...target,
+      side: 0,
+      players: ids(home).slice(0, 3),
+    });
+    assert.equal(lineup.status, 200);
+    const after = (lineup.data as unknown as ViewData).categories.find(
+      (entry) => entry.name === key,
+    );
+    assert.deepEqual(
+      after?.knockout?.rounds[0]?.[0]?.encounter?.lineup.players[0],
+      ids(home).slice(0, 3),
+    );
+  });
+});

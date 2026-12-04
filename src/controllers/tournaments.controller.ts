@@ -64,6 +64,7 @@ function settingsBody(data: Record<string, unknown>): service.SettingsUpdate {
     pointsWin: int(data.pointsWin, 'pointsWin'),
     pointsLoss: int(data.pointsLoss, 'pointsLoss'),
     pointsWalkover: int(data.pointsWalkover, 'pointsWalkover'),
+    ...(data.teamSystem === undefined ? {} : { teamSystem: str(data.teamSystem, 'teamSystem') }),
   };
 }
 
@@ -195,6 +196,41 @@ export const removePair: RequestHandler = (request, response) => {
 /** Forms the pairs the registered players' DB/DX labels give (those without a pair yet). */
 export const formLabelPairs: RequestHandler = (request, response) => {
   response.json(service.formLabelPairs(id(request)));
+};
+
+const teamId = (request: Request) => textParam(request, 'teamId');
+
+/**
+ * A team made by hand: { playerIds: [2 to 4 ids], category? } (without category: the oldest of
+ * its players' own ones).
+ */
+export const addTeam: RequestHandler = (request, response) => {
+  const data = body(request);
+  response
+    .status(201)
+    .json(service.addTeam(id(request), strList(data.playerIds, 'playerIds'), pairCategory(data)));
+};
+
+/** Changes a team's players and/or category: { playerIds, category? }. */
+export const updateTeam: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    service.updateTeam(
+      id(request),
+      teamId(request),
+      strList(data.playerIds, 'playerIds'),
+      pairCategory(data),
+    ),
+  );
+};
+
+export const removeTeam: RequestHandler = (request, response) => {
+  response.json(service.removeTeam(id(request), teamId(request)));
+};
+
+/** Forms the teams the registered players' TEAM codes give (those in no team yet). */
+export const formLabelTeams: RequestHandler = (request, response) => {
+  response.json(service.formLabelTeams(id(request)));
 };
 
 /** Rows of the spreadsheet: a list of rows, each a list of cell texts. */
@@ -406,20 +442,24 @@ export const setKnockoutWalkover: RequestHandler = (request, response) => {
  * Day, time and table of a match: { phase: "groups", groupIndex, matchIndex } or
  * { phase: "knockout", round, matchIndex }, plus { date, time, table } (each null to clear).
  */
-export const setMatchSchedule: RequestHandler = (request, response) => {
-  const data = body(request);
+/** Which match: { phase: "groups", groupIndex, matchIndex } or { phase: "knockout", round, matchIndex }. */
+function targetOf(data: Record<string, unknown>): service.ScheduleTarget {
   const phase = str(data.phase, 'phase');
   if (phase !== 'groups' && phase !== 'knockout') {
     throw new HttpError(400, '«phase» debe ser "groups" o "knockout".');
   }
-  const target: service.ScheduleTarget =
-    phase === 'groups'
-      ? {
-          phase,
-          groupIndex: int(data.groupIndex, 'groupIndex'),
-          matchIndex: int(data.matchIndex, 'matchIndex'),
-        }
-      : { phase, round: int(data.round, 'round'), matchIndex: int(data.matchIndex, 'matchIndex') };
+  return phase === 'groups'
+    ? {
+        phase,
+        groupIndex: int(data.groupIndex, 'groupIndex'),
+        matchIndex: int(data.matchIndex, 'matchIndex'),
+      }
+    : { phase, round: int(data.round, 'round'), matchIndex: int(data.matchIndex, 'matchIndex') };
+}
+
+export const setMatchSchedule: RequestHandler = (request, response) => {
+  const data = body(request);
+  const target = targetOf(data);
   response.json(
     service.setMatchSchedule(id(request), category(request), target, {
       date: strOrNull(data.date, 'date'),
@@ -433,30 +473,102 @@ export const setMatchSchedule: RequestHandler = (request, response) => {
 /**
  * Cards and time-out of one side of a match: { phase: "groups", groupIndex, matchIndex } or
  * { phase: "knockout", round, matchIndex }, plus { side: 0 | 1, cards: [...] }, each card "TO"
- * or { card: "A", reason: "Lanzó la raqueta" }.
+ * or { card: "A", reason: "Lanzó la raqueta" }. In a team encounter, plus { game: 0-4 }: the
+ * match of the encounter.
  */
 export const setMatchCards: RequestHandler = (request, response) => {
   const data = body(request);
-  const phase = str(data.phase, 'phase');
-  if (phase !== 'groups' && phase !== 'knockout') {
-    throw new HttpError(400, '«phase» debe ser "groups" o "knockout".');
-  }
-  const target: service.ScheduleTarget =
-    phase === 'groups'
-      ? {
-          phase,
-          groupIndex: int(data.groupIndex, 'groupIndex'),
-          matchIndex: int(data.matchIndex, 'matchIndex'),
-        }
-      : { phase, round: int(data.round, 'round'), matchIndex: int(data.matchIndex, 'matchIndex') };
+  const target = targetOf(data);
   const side = data.side;
   if (side !== 0 && side !== 1) throw new HttpError(400, '«side» debe ser 0 o 1.');
   const cards: unknown = data.cards;
   if (!Array.isArray(cards)) {
     throw new HttpError(400, '«cards» debe ser una lista de tarjetas (A, AR1, AR2, TO).');
   }
+  const game = data.game === undefined || data.game === null ? undefined : int(data.game, 'game');
   response.json(
-    service.setMatchCards(id(request), category(request), target, side, cards as unknown[]),
+    service.setMatchCards(id(request), category(request), target, side, cards as unknown[], game),
+  );
+};
+
+/** Player ids, or null to take them out. */
+function idsOrNull(value: unknown, label: string): string[] | null {
+  return value === null ? null : strList(value, label);
+}
+
+/**
+ * The lineup one team handed in for an encounter: { phase, groupIndex | round, matchIndex,
+ * side, players: [A, B, C] | null } (player ids in position order).
+ */
+export const setEncounterLineup: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    service.setEncounterLineup(
+      id(request),
+      category(request),
+      targetOf(data),
+      side(data.side, 'side'),
+      idsOrNull(data.players, 'players'),
+    ),
+  );
+};
+
+/** Who plays the doubles for one team: { …target, side, players: [id, id] | null }. */
+export const setEncounterDoubles: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    service.setEncounterDoubles(
+      id(request),
+      category(request),
+      targetOf(data),
+      side(data.side, 'side'),
+      idsOrNull(data.players, 'players'),
+    ),
+  );
+};
+
+/** One set of one match of an encounter: { …target, side, value }. */
+export const setEncounterGameSet: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    service.setEncounterGameSet(
+      id(request),
+      category(request),
+      targetOf(data),
+      intParam(request, 'game'),
+      intParam(request, 'setIndex'),
+      side(data.side, 'side'),
+      intOrNull(data.value, 'value'),
+    ),
+  );
+};
+
+/** The final score in sets of one match of an encounter: { …target, side, value }. */
+export const setEncounterGameScore: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    service.setEncounterGameScore(
+      id(request),
+      category(request),
+      targetOf(data),
+      intParam(request, 'game'),
+      side(data.side, 'side'),
+      intOrNull(data.value, 'value'),
+    ),
+  );
+};
+
+/** Walkover in one match of an encounter: { …target, absent: 0 | 1 | null }. */
+export const setEncounterGameWalkover: RequestHandler = (request, response) => {
+  const data = body(request);
+  response.json(
+    service.setEncounterGameWalkover(
+      id(request),
+      category(request),
+      targetOf(data),
+      intParam(request, 'game'),
+      data.absent === null ? null : side(data.absent, 'absent'),
+    ),
   );
 };
 

@@ -21,9 +21,12 @@ import {
   setsToWin,
   setWinner,
   summarizeMatch,
+  ENCOUNTER_GAMES_TO_WIN,
+  type GameResult,
   type GroupRules,
   type GroupTable,
   type MatchResult,
+  type TeamLineup,
   type MatchSummary,
   type Pairing,
   type Scoring,
@@ -41,20 +44,26 @@ import {
   type SlotPlayer,
 } from '../domain/knockout.ts';
 import {
-  individualPlayers,
   nextFreeBib,
   sortByRanking,
+  TEAM_MODALITY,
+  TEAM_RANKED_PLAYERS,
   type Pair,
   type Participant,
   type Player,
+  type Team,
 } from '../domain/players.ts';
+import { encounterGames, encounterPlayers, type TeamSystem } from '../domain/teams.ts';
 import { finalRanking, knockoutFinished, type RankingEntry } from '../domain/ranking.ts';
 import {
   allScopes,
   competitionsOf,
+  gameCardKey,
+  groupEntrants,
   isDirectKnockout,
   scheduleKey,
   scopeOf,
+  teamRankedOf,
   type CategoryScope,
   type Competition,
   type Division,
@@ -111,6 +120,37 @@ export interface SettingsView {
   knockoutRulesLocked: boolean;
   /** The match for 3rd place has results: it can't be turned off. */
   thirdPlaceLocked: boolean;
+  /** How an encounter between two teams is played (Equipos). */
+  teamSystem: TeamSystem;
+  /** The team competitions have groups drawn: the system can't change. */
+  teamSystemLocked: boolean;
+}
+
+/** One match of an encounter between two teams. */
+export interface EncounterGameView {
+  /** Its place in the encounter (0 = first match). */
+  index: number;
+  doubles: boolean;
+  /** How each side reads on the scoresheet ("A", "C / A o B", "X o Y"). */
+  labels: [string, string];
+  /** Who plays each side (player ids), as far as the lineup tells; null = not known yet. */
+  players: [string[] | null, string[] | null];
+  /** What was entered (empty sets if nothing yet). */
+  result: GameResult;
+  summary: MatchSummary;
+  setWinners: (0 | 1 | null)[];
+  notation: [string, string];
+  /** The encounter was decided before it: it isn't played. */
+  skipped: boolean;
+  /** Cards and time-out of each side. */
+  cards: MatchCards;
+}
+
+/** An encounter between two teams: its lineup and its matches. */
+export interface EncounterView {
+  system: TeamSystem;
+  lineup: TeamLineup;
+  games: EncounterGameView[];
 }
 
 export interface KnockoutMatchView {
@@ -136,6 +176,8 @@ export interface KnockoutMatchView {
   ownSchedule: MatchSchedule | null;
   /** Cards and time-out of each side (A, AR1, AR2, TO). */
   cards: MatchCards;
+  /** Equipos: the encounter (null in the other modalities). */
+  encounter: EncounterView | null;
 }
 
 export interface KnockoutView extends KnockoutDraw {
@@ -177,27 +219,30 @@ export interface MatchView {
   ownSchedule: MatchSchedule | null;
   /** Cards and time-out of each side (A, AR1, AR2, TO). */
   cards: MatchCards;
+  /** Equipos: the encounter (null in the other modalities). */
+  encounter: EncounterView | null;
 }
 
 export interface GroupView {
   name: string;
-  players: Player[];
+  /** Its players (Individual) or teams (Equipos). */
+  players: Participant[];
   matches: MatchView[];
-  table: GroupTable;
+  table: GroupTable<Participant>;
   finished: number;
   total: number;
   complete: boolean;
   hasResults: boolean;
   /** 1st, 2nd… of the group once decided (null while pending). */
-  qualifiers: (Player | null)[];
+  qualifiers: (Participant | null)[];
   /** Finished, but an unresolved tie straddles the qualification cut (needs a draw). */
   qualificationPending: boolean;
 }
 
 export interface GroupStageView {
   groups: GroupView[];
-  /** Registered players not in any group (added after the draw or taken out by hand). */
-  withoutGroup: Player[];
+  /** Registered players (or teams) not in any group (added after the draw or taken out by hand). */
+  withoutGroup: Participant[];
   played: number;
   total: number;
   hasResults: boolean;
@@ -216,10 +261,12 @@ export interface CategoryView {
   modality: PlayedModality;
   category: string;
   division: Division;
-  /** Players of this competition (pairs, in doubles). */
+  /** Players of this competition (pairs, in doubles; teams, in Equipos). */
   registered: number;
   /** Pairs of this competition (none in Individual). */
   pairs: Pair[];
+  /** Teams of this competition (Equipos only). */
+  teams: Team[];
   /**
    * Pairs formed after the bracket was drawn: they aren't in it (until it is drawn again, or
    * one is put on a bye by hand). Empty before the draw and in Individual.
@@ -252,6 +299,8 @@ export interface TournamentView {
   players: Player[];
   /** Pairs of doubles and mixed doubles of every category. */
   pairs: Pair[];
+  /** Teams of every category. */
+  teams: Team[];
   /** Nr. a new player gets if none is given (Nr. are unique in the whole tournament). */
   nextBib: number;
   /** One competition per category and division ("Sub 19 · Femenino"): they never mix. */
@@ -274,8 +323,8 @@ export interface DrawPreview {
   groupSize: number;
   groupCount: number;
   sizes: number[];
-  /** Players who will head each group, in group order. */
-  seeds: Player[];
+  /** Players (or teams) who will head each group, in group order. */
+  seeds: Participant[];
   /** Match order for each group size present. */
   orders: { size: number; pairs: Pairing[] }[];
 }
@@ -316,6 +365,56 @@ function settingsOf(tournament: Tournament): SettingsView {
     thirdPlaceLocked: scopes.some(
       (scope) => knockoutRoundsOf(scope)?.thirdPlace?.summary.started ?? false,
     ),
+    teamSystem: settings.teamSystem,
+    teamSystemLocked: scopes.some(
+      (scope) => scope.modality === TEAM_MODALITY && scope.groups !== null,
+    ),
+  };
+}
+
+/**
+ * An encounter between two teams as shown: the lineup (nulls while not handed in) and each of
+ * its matches, with who plays it, what was entered and its cards. `key`: the encounter's
+ * schedule key (its matches' cards hang from it). Null when the result isn't an encounter.
+ */
+function encounterView(
+  scope: CategoryScope,
+  result: MatchResult | undefined,
+  rules: GroupRules,
+  key: string,
+): EncounterView | null {
+  if (scope.modality !== TEAM_MODALITY) return null;
+  const system = scope.settings.teamSystem;
+  const lineup: TeamLineup = result?.lineup ?? { players: [null, null], doubles: [null, null] };
+  const players = encounterPlayers(system, lineup);
+  const decided = summarizeMatch(result ?? { sets: [], games: [] }, rules);
+  let won: [number, number] = [0, 0];
+  return {
+    system,
+    lineup,
+    games: encounterGames(system).map((game, index): EncounterGameView => {
+      const entered = result?.games?.[index] ?? undefined;
+      const summary = summarizeMatch(entered, rules);
+      // Matches after a team reached 3 wins aren't played.
+      const skipped =
+        decided.walkover || won[0] === ENCOUNTER_GAMES_TO_WIN || won[1] === ENCOUNTER_GAMES_TO_WIN;
+      if (!skipped && summary.winner !== null) {
+        won = summary.winner === 0 ? [won[0] + 1, won[1]] : [won[0], won[1] + 1];
+      }
+      const shown = entered ?? { sets: emptySets(rules) };
+      return {
+        index,
+        doubles: game.doubles,
+        labels: game.labels,
+        players: players[index] ?? [null, null],
+        result: shown,
+        summary,
+        setWinners: shown.sets.map((set) => setWinner(set, rules)),
+        notation: [setNotation(entered, 0, rules), setNotation(entered, 1, rules)],
+        skipped,
+        cards: scope.cards[gameCardKey(key, index)] ?? [[], []],
+      };
+    }),
   };
 }
 
@@ -413,6 +512,7 @@ function knockoutOf(tournament: CategoryScope, plan: ProgramPlan): KnockoutView 
 
   const matchView = (match: KnockoutMatch, name: string): KnockoutMatchView => {
     const result = match.result ?? { sets: emptySets(rules) };
+    const key = scheduleKey('knockout', match.round, match.index);
     return {
       round: match.round,
       index: match.index,
@@ -425,11 +525,9 @@ function knockoutOf(tournament: CategoryScope, plan: ProgramPlan): KnockoutView 
       playable: match.playable,
       advances: match.advances,
       locked: knockoutMatchLocked(played, match.round, match.index),
-      ...scheduleOf(
-        tournament.schedule[scheduleKey('knockout', match.round, match.index)],
-        programSlot(match),
-      ),
-      cards: tournament.cards[scheduleKey('knockout', match.round, match.index)] ?? [[], []],
+      ...scheduleOf(tournament.schedule[key], programSlot(match)),
+      cards: tournament.cards[key] ?? [[], []],
+      encounter: encounterView(tournament, match.result, rules, key),
     };
   };
 
@@ -504,6 +602,7 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
       players: group.players,
       matches: pairingsFor(group.players.length).map((pair, index): MatchView => {
         const result = results[matchKey(groupIndex, index)];
+        const key = scheduleKey('groups', groupIndex, index);
         return {
           index,
           players: pair,
@@ -513,11 +612,12 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
           notation: [setNotation(result, 0, rules), setNotation(result, 1, rules)],
           // Its own schedule, or its own cell in the program, or its group's.
           ...scheduleOf(
-            tournament.schedule[scheduleKey('groups', groupIndex, index)],
+            tournament.schedule[key],
             plan.matches.get(groupMatchKey(tournament.category, groupIndex, index)) ??
               plan.groups.get(groupKey(tournament.category, groupIndex)),
           ),
-          cards: tournament.cards[scheduleKey('groups', groupIndex, index)] ?? [[], []],
+          cards: tournament.cards[key] ?? [[], []],
+          encounter: encounterView(tournament, result, rules, key),
         };
       }),
       table,
@@ -537,9 +637,9 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
 
   return {
     groups: views,
-    // Individual players registered after the draw (or taken out by hand).
-    withoutGroup: individualPlayers(tournament.players).filter(
-      (player) => !locatePlayer(groups, player),
+    // Individual players (or teams) registered after the draw (or taken out by hand).
+    withoutGroup: groupEntrants(tournament).filter(
+      (player: Participant) => !locatePlayer(groups, player),
     ),
     played: views.reduce((sum, group) => sum + group.finished, 0),
     total: views.reduce((sum, group) => sum + group.total, 0),
@@ -550,11 +650,11 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
 
 /** Seeds: before the draw, the top of the ranking for the default group size; after it,
  * player 1 of each group. None if seeding is off. */
-function seedsOf(tournament: CategoryScope): Player[] {
+function seedsOf(tournament: CategoryScope): Participant[] {
   const { groups, settings } = tournament;
   if (!settings.seeded) return [];
   if (!groups) {
-    const players = individualPlayers(tournament.players);
+    const players = sortByRanking<Participant>(groupEntrants(tournament), teamRankedOf(settings));
     return players.slice(0, groupCountFor(players.length, settings.defaultGroupSize));
   }
   // The draw puts each seed first in its group (player 1): that's who heads it, even when
@@ -597,8 +697,9 @@ function categoryView(
     modality: competition.modality,
     category: competition.category,
     division: competition.division,
-    registered: scope.players.length + scope.pairs.length,
+    registered: scope.players.length + scope.pairs.length + scope.teams.length,
     pairs: scope.pairs,
+    teams: scope.teams,
     withoutBracket: scope.pairs.filter((pair) => !inBracket.has(pair)),
     seedIds: (direct ? directSeeds(scope) : seedsOf(scope)).map((seed) => seed.id),
     groupStage: groupStageOf(scope, plan),
@@ -620,6 +721,7 @@ export function tournamentView(tournament: Tournament): TournamentView {
     settings: settingsOf(tournament),
     players: tournament.players,
     pairs: tournament.pairs,
+    teams: tournament.teams,
     nextBib: nextFreeBib(tournament.players),
     categories: competitionsOf(tournament.settings).map((competition) =>
       categoryView(scopeOf(tournament, competition.key), competition, plan),
@@ -629,14 +731,20 @@ export function tournamentView(tournament: Tournament): TournamentView {
   };
 }
 
-export function drawPreview(players: Player[], groupSize: number, seeded = true): DrawPreview {
+/** `teamRanked`: how many of a team's best rankings make its seeding (Equipos). */
+export function drawPreview(
+  players: Participant[],
+  groupSize: number,
+  seeded = true,
+  teamRanked = TEAM_RANKED_PLAYERS,
+): DrawPreview {
   const groupCount = groupCountFor(players.length, groupSize);
   const sizes = groupSizes(players.length, groupCount);
   return {
     groupSize,
     groupCount,
     sizes,
-    seeds: seeded ? sortByRanking(players).slice(0, groupCount) : [],
+    seeds: seeded ? sortByRanking(players, teamRanked).slice(0, groupCount) : [],
     orders: [...new Set(sizes)]
       .sort((a, b) => a - b)
       .map((size) => ({ size, pairs: [...pairingsFor(size)] })),

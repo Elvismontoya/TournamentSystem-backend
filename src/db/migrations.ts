@@ -533,11 +533,137 @@ const DOUBLES_AVAILABLE = `
 UPDATE modalidades SET disponible = true WHERE codigo IN ('dobles', 'dobles-mixtos');
 `;
 
+/**
+ * Equipos: teams of 2 to 4 registered players play groups and a bracket, like Individual, and
+ * each match between two teams is an encounter: the lineup each captain hands in (A, B, C /
+ * X, Y, Z, and later who plays the doubles) and up to 5 matches, each with its sets and cards.
+ */
+const TEAMS = `
+CREATE TYPE sistema_equipos AS ENUM ('olimpico', 'olimpico-modificado', 'corbillon');
+ALTER TABLE torneos ADD COLUMN sistema_equipos sistema_equipos NOT NULL DEFAULT 'olimpico';
+
+-- ===== Equipos =====
+-- Players of a tournament who play the team event together, in one category (the older of
+-- their players' own ones). The name is a copy, recomputed on every save (the delegation's,
+-- numbered when it has more than one team in a competition).
+CREATE TABLE equipos (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  torneo_id    uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  categoria_id smallint NOT NULL REFERENCES categorias,
+  etiqueta     text CHECK (char_length(etiqueta) BETWEEN 1 AND 40),   -- columna TEAM; NULL = a mano
+  nombre       text NOT NULL CHECK (char_length(nombre) BETWEEN 1 AND 250),
+  orden        integer NOT NULL
+);
+CREATE INDEX equipos_torneo ON equipos (torneo_id);
+
+-- A player is in one team at most.
+CREATE TABLE equipo_integrantes (
+  equipo_id      uuid NOT NULL REFERENCES equipos ON DELETE CASCADE,
+  posicion       smallint NOT NULL CHECK (posicion BETWEEN 1 AND 4),
+  inscripcion_id uuid NOT NULL REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  PRIMARY KEY (equipo_id, posicion) DEFERRABLE INITIALLY DEFERRED,
+  UNIQUE (inscripcion_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+-- ===== A team in a group =====
+-- Each member of a group is a player or a team, never both.
+ALTER TABLE grupo_integrantes ALTER COLUMN inscripcion_id DROP NOT NULL;
+ALTER TABLE grupo_integrantes
+  ADD COLUMN equipo_id uuid REFERENCES equipos DEFERRABLE INITIALLY DEFERRED,
+  ADD CONSTRAINT grupo_integrantes_uno CHECK (num_nonnulls(inscripcion_id, equipo_id) = 1),
+  ADD CONSTRAINT grupo_integrantes_equipo_unico
+    UNIQUE (competencia_id, equipo_id) DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX grupo_integrantes_equipo ON grupo_integrantes (equipo_id);
+
+-- ===== A team on a side of a match =====
+-- Each side is a player (lado_*), a pair (pareja_*) or a team (equipo_*), only one.
+ALTER TABLE partidos
+  DROP CONSTRAINT partidos_lado_1_uno,
+  DROP CONSTRAINT partidos_lado_2_uno,
+  DROP CONSTRAINT partidos_lados_listos,
+  ADD COLUMN equipo_1 uuid REFERENCES equipos DEFERRABLE INITIALLY DEFERRED,
+  ADD COLUMN equipo_2 uuid REFERENCES equipos DEFERRABLE INITIALLY DEFERRED,
+  ADD CONSTRAINT partidos_lado_1_uno CHECK (num_nonnulls(lado_1, pareja_1, equipo_1) <= 1),
+  ADD CONSTRAINT partidos_lado_2_uno CHECK (num_nonnulls(lado_2, pareja_2, equipo_2) <= 1),
+  ADD CONSTRAINT partidos_equipos_distintos
+    CHECK (equipo_1 IS NULL OR equipo_2 IS NULL OR equipo_1 <> equipo_2),
+  ADD CONSTRAINT partidos_lados_listos CHECK (
+    estado IN ('pendiente', 'bye')
+    OR (num_nonnulls(lado_1, pareja_1, equipo_1) = 1
+        AND num_nonnulls(lado_2, pareja_2, equipo_2) = 1));
+CREATE INDEX partidos_equipo_1 ON partidos (equipo_1);
+CREATE INDEX partidos_equipo_2 ON partidos (equipo_2);
+
+-- ===== Encounters =====
+-- The lineup of each side of an encounter: who plays at A, B, C (side 1) or X, Y, Z (side 2).
+CREATE TABLE alineaciones (
+  partido_id     uuid NOT NULL REFERENCES partidos ON DELETE CASCADE,
+  lado           smallint NOT NULL CHECK (lado IN (1, 2)),
+  posicion       smallint NOT NULL CHECK (posicion BETWEEN 1 AND 3),
+  inscripcion_id uuid NOT NULL REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  PRIMARY KEY (partido_id, lado, posicion),
+  UNIQUE (partido_id, inscripcion_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX alineaciones_inscripcion ON alineaciones (inscripcion_id);
+
+-- Who plays the doubles of each side (told when they play).
+CREATE TABLE alineacion_dobles (
+  partido_id     uuid NOT NULL REFERENCES partidos ON DELETE CASCADE,
+  lado           smallint NOT NULL CHECK (lado IN (1, 2)),
+  orden          smallint NOT NULL CHECK (orden IN (1, 2)),
+  inscripcion_id uuid NOT NULL REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  PRIMARY KEY (partido_id, lado, orden),
+  UNIQUE (partido_id, lado, inscripcion_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX alineacion_dobles_inscripcion ON alineacion_dobles (inscripcion_id);
+
+-- Each match of an encounter that has something entered (as a match: sets, W.O., score).
+CREATE TABLE juegos (
+  partido_id    uuid NOT NULL REFERENCES partidos ON DELETE CASCADE,
+  numero        smallint NOT NULL CHECK (numero BETWEEN 1 AND 5),
+  sets_cargados smallint NOT NULL CHECK (sets_cargados BETWEEN 0 AND 9),
+  ausente       smallint CHECK (ausente IN (1, 2)),
+  con_marcador  boolean NOT NULL DEFAULT false,
+  marcador_1    smallint CHECK (marcador_1 >= 0),
+  marcador_2    smallint CHECK (marcador_2 >= 0),
+  PRIMARY KEY (partido_id, numero),
+  CHECK (con_marcador OR (marcador_1 IS NULL AND marcador_2 IS NULL))
+);
+
+CREATE TABLE juego_sets (
+  partido_id uuid NOT NULL,
+  juego      smallint NOT NULL,
+  numero     smallint NOT NULL CHECK (numero BETWEEN 1 AND 9),
+  puntos_1   smallint CHECK (puntos_1 >= 0),
+  puntos_2   smallint CHECK (puntos_2 >= 0),
+  PRIMARY KEY (partido_id, juego, numero),
+  FOREIGN KEY (partido_id, juego) REFERENCES juegos ON DELETE CASCADE,
+  CHECK (puntos_1 IS NOT NULL OR puntos_2 IS NOT NULL)
+);
+
+-- Cards and time-out of each match of an encounter (as tarjetas, per match).
+CREATE TABLE juego_tarjetas (
+  partido_id uuid NOT NULL REFERENCES partidos ON DELETE CASCADE,
+  juego      smallint NOT NULL CHECK (juego BETWEEN 1 AND 5),
+  lado       smallint NOT NULL CHECK (lado IN (1, 2)),
+  orden      smallint NOT NULL CHECK (orden >= 1),
+  tipo       tipo_tarjeta NOT NULL,
+  razon      text CHECK (char_length(razon) BETWEEN 1 AND 200),
+  PRIMARY KEY (partido_id, juego, lado, orden),
+  CHECK (tipo <> 'TO' OR razon IS NULL)
+);
+CREATE UNIQUE INDEX juego_tarjetas_un_tiempo_fuera ON juego_tarjetas (partido_id, juego, lado)
+  WHERE tipo = 'TO';
+
+UPDATE modalidades SET disponible = true WHERE codigo = 'equipos';
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
   { version: 3, name: 'modalidades y parejas', sql: PAIRS },
   { version: 4, name: 'dobles y mixtos disponibles', sql: DOUBLES_AVAILABLE },
+  { version: 5, name: 'equipos y encuentros', sql: TEAMS },
 ];
 
 /** What the migrations need from the database. */

@@ -955,11 +955,13 @@ describe('inscripción', () => {
         'SUB19',
       ],
       ['9', '', 'Santiago Tirado', 'AMAGÁ', 'AMAGÁ', 'X', '', '', '', '', '', 'X', '', '', 'SUB19'],
-      // Neither individual nor doubles (a team only): skipped, not an error.
+      // A team only (TEAM, no IND, DB nor DX): read, with its team code.
       ['10', '', 'Luis Mesa', 'AMAGÁ', 'AMAGÁ', 'M', '', '', '201', '', '', '', '', '', 'SUB19'],
+      // Nothing at all: skipped, not an error.
+      ['11', '', 'Pedro Gil', 'AMAGÁ', 'AMAGÁ', 'M', '', '', '', '', '', '', '', '', 'SUB19'],
     ];
 
-    it('lee por encabezado individual, dobles (DB) y mixtos (DX); el resto se omite', () => {
+    it('lee por encabezado individual, dobles (DB), mixtos (DX) y equipos (TEAM); el resto se omite', () => {
       const { players, errors, skipped } = readPlayerRows(rows);
       assert.equal(skipped, 1);
       assert.deepEqual(errors, ['Fila 7: el género «X» debe ser F o M.']);
@@ -971,20 +973,21 @@ describe('inscripción', () => {
           // Empty league: the code is used.
           [8, 'Martín Puerta', 'AMAGÁ', 'M'],
           [42, 'Daniela Uribe', 'AMAGÁ', 'F'],
+          [10, 'Luis Mesa', 'AMAGÁ', 'M'],
         ],
       );
       // CÓDIGO is the delegation code (uppercase).
       assert.deepEqual(
         players.map((entry) => entry.delegationCode),
-        ['AMAGÁ', 'JARDÍN', 'AMAGÁ', 'AMAGÁ'],
+        ['AMAGÁ', 'JARDÍN', 'AMAGÁ', 'AMAGÁ', 'AMAGÁ'],
       );
-      // RK_POINTS is the ranking; DB and DX are the pair labels (TEAM is ignored).
+      // RK_POINTS is the ranking; DB and DX are the pair labels, TEAM the team code.
       assert.equal(players[0]?.ranking, 1500);
       assert.deepEqual(players[2]?.modalities, {
         individual: true,
         doubles: 'DM1',
         mixed: 'DX1',
-        team: null,
+        team: '102',
       });
       assert.deepEqual(players[3]?.modalities, {
         individual: false,
@@ -992,10 +995,16 @@ describe('inscripción', () => {
         mixed: 'DX1',
         team: null,
       });
+      assert.deepEqual(players[4]?.modalities, {
+        individual: false,
+        doubles: null,
+        mixed: null,
+        team: '201',
+      });
       // JUVENIL in CATEG is Sub 15 (PREJUVENIL, Sub 13).
       assert.deepEqual(
         players.map((entry) => entry.category),
-        ['Sub 19', 'Sub 15', 'Sub 15', 'Sub 19'],
+        ['Sub 19', 'Sub 15', 'Sub 15', 'Sub 19', 'Sub 19'],
       );
     });
     it('un código de liga es de una sola liga, y una liga tiene un solo código', () => {
