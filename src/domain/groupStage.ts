@@ -1,12 +1,22 @@
 // Group stage rules (table tennis): draw, match order, set/match results, standings and
-// ITTF tie-breaks, manual group changes. Pure functions: no UI, no database, no HTTP.
+// ITTF tie-breaks, manual group changes. A group holds players (Individual) or teams
+// (Equipos: each "match" is an encounter of several matches). Pure functions: no UI, no
+// database, no HTTP.
 
-import { delegationKey, sortByRanking, type Player } from './players.ts';
+import {
+  delegationsOf,
+  rankingOf,
+  sameDelegation,
+  sortByRanking,
+  TEAM_RANKED_PLAYERS,
+  type Participant,
+  type Player,
+} from './players.ts';
 
-export interface Group {
+export interface Group<P extends Participant = Player> {
   name: string;
-  /** Index + 1 is the player's number inside the group (1 = seeded player). */
-  players: Player[];
+  /** Index + 1 is the participant's number inside the group (1 = seeded one). */
+  players: P[];
   /**
    * Order (player ids, best first) drawn by the organizer for a tie no criterion could
    * break. Used only for a tie whose players are all in it.
@@ -20,14 +30,44 @@ export type SetScore = [number | null, number | null];
 /** Sets won by each player at the end of a match ("3-1"); null = not entered yet. */
 export type FinalScore = [number | null, number | null];
 
-/** What was entered for one match. */
-export interface MatchResult {
+/** What was entered for one match between two players (or pairs). */
+export interface GameResult {
   /** Points of each set (scoring "points"). */
   sets: SetScore[];
   /** Final score in sets only (scoring "sets"). */
   score?: FinalScore;
   /** Side (0 = first player, 1 = second) that didn't show up: the other wins by walkover. */
   walkover?: 0 | 1;
+}
+
+/**
+ * Who plays an encounter between two teams, as their captains hand it in: the players (ids)
+ * at A, B, C (side 0) and X, Y, Z (side 1), in that order (A, B / X, Y in the Corbillon
+ * system); null = not handed in yet. The doubles of each side are told later (when they play).
+ */
+export interface TeamLineup {
+  players: [string[] | null, string[] | null];
+  doubles: [[string, string] | null, [string, string] | null];
+}
+
+/**
+ * What was entered for one match: a match between two players (or pairs), or an encounter
+ * between two teams (`lineup` and `games` set; `walkover` = a team that didn't show up).
+ */
+export interface MatchResult extends GameResult {
+  /** Encounter: who plays at each position. */
+  lineup?: TeamLineup;
+  /** Encounter: its matches, in the system's order (null or missing = nothing entered). */
+  games?: (GameResult | null)[];
+}
+
+/** Matches of an encounter between two teams, and how many win it. */
+export const ENCOUNTER_GAMES = 5;
+export const ENCOUNTER_GAMES_TO_WIN = 3;
+
+/** True for an encounter between two teams (as opposed to a match between two players). */
+export function isEncounter(result: MatchResult | undefined): boolean {
+  return result?.games !== undefined || result?.lineup !== undefined;
 }
 
 /** Results per match, keyed by matchKey(). */
@@ -164,17 +204,20 @@ function shuffle<T>(items: T[], random: () => number): T[] {
  * Delegations with more than one player in the group (as written on the first of them).
  * Allowed, but best avoided: the draw spreads delegations as much as it can.
  */
-export function delegationClashes(group: Group): string[] {
+export function delegationClashes(group: Group<Participant>): string[] {
   const seen = new Map<string, { name: string; count: number }>();
-  for (const player of group.players) {
-    const key = delegationKey(player);
-    if (key === '') continue;
-    const entry = seen.get(key);
-    if (entry) entry.count++;
-    else seen.set(key, { name: player.delegation.trim(), count: 1 });
+  for (const participant of group.players) {
+    for (const { key, name } of delegationsOf(participant)) {
+      const entry = seen.get(key);
+      if (entry) entry.count++;
+      else seen.set(key, { name, count: 1 });
+    }
   }
   return [...seen.values()].filter((entry) => entry.count > 1).map((entry) => entry.name);
 }
+
+/** A participant with no real delegation: it never clashes with anyone. */
+const withoutDelegation = (participant: Participant) => delegationsOf(participant).length === 0;
 
 /**
  * Snake draw ("serpiente") by ranking: the best `groupCount` players head one group each
@@ -184,17 +227,19 @@ export function delegationClashes(group: Group): string[] {
  * Delegations are kept apart within each row (same level): a player whose snake group already
  * has someone of their delegation trades places with another player of the same row, when
  * that avoids it. Seeds never move. Group sizes are as `groupSizes` (first groups larger).
+ * Teams are drawn the same way (`teamRanked`: see rankingOf).
  */
-export function drawGroups(
-  players: Player[],
+export function drawGroups<P extends Participant>(
+  players: P[],
   groupCount: number,
   random: () => number = Math.random,
   seeded = true,
-): Group[] {
+  teamRanked: number = TEAM_RANKED_PLAYERS,
+): Group<P>[] {
   if (!seeded) return drawWithoutSeeds(players, groupCount, random);
   // Shuffled first, then a stable sort: ties in ranking end up in random order.
-  const order = sortByRanking(shuffle(players, random));
-  const groups: Group[] = Array.from({ length: groupCount }, (_, index) => ({
+  const order = sortByRanking(shuffle(players, random), teamRanked);
+  const groups: Group<P>[] = Array.from({ length: groupCount }, (_, index) => ({
     name: String(index + 1),
     players: [],
   }));
@@ -223,11 +268,12 @@ export function drawGroups(
  * then the nearest ones, and only goes where no one of their delegation is yet (a maximum
  * bipartite matching, so a clash only stays when it can't be avoided).
  */
-function assignRow(groups: Group[], slots: number[], players: Player[]): Player[] {
-  const fits = (player: Player, slot: number) => {
-    const key = delegationKey(player);
+function assignRow<P extends Participant>(groups: Group<P>[], slots: number[], players: P[]): P[] {
+  const fits = (player: P, slot: number) => {
     const group = groups.at(slots[slot] ?? -1);
-    return key === '' || !group?.players.some((member) => delegationKey(member) === key);
+    return (
+      withoutDelegation(player) || !group?.players.some((member) => sameDelegation(member, player))
+    );
   };
   const preferences = players.map((_, own) =>
     slots.map((_, slot) => slot).sort((a, b) => Math.abs(a - own) - Math.abs(b - own)),
@@ -253,33 +299,33 @@ function assignRow(groups: Group[], slots: number[], players: Player[]): Player[
       const index = owner[slot] ?? unplaced.shift();
       return index === undefined ? undefined : players[index];
     })
-    .filter((player): player is Player => player !== undefined);
+    .filter((player): player is P => player !== undefined);
 }
 /**
  * Draw without seeds (ranking not used): everyone at random, spreading delegations. Players
  * of the biggest delegations go first, each to a group with the fewest of their delegation
  * (then the emptiest, then at random); swaps between any two groups fix what's left.
  */
-function drawWithoutSeeds(players: Player[], groupCount: number, random: () => number): Group[] {
-  const groups: Group[] = Array.from({ length: groupCount }, (_, index) => ({
+function drawWithoutSeeds<P extends Participant>(
+  players: P[],
+  groupCount: number,
+  random: () => number,
+): Group<P>[] {
+  const groups: Group<P>[] = Array.from({ length: groupCount }, (_, index) => ({
     name: String(index + 1),
     players: [],
   }));
   const capacity = groupSizes(players.length, groupCount);
   const size = new Map<string, number>();
   for (const player of players) {
-    const key = delegationKey(player);
-    size.set(key, (size.get(key) ?? 0) + 1);
+    for (const { key } of delegationsOf(player)) size.set(key, (size.get(key) ?? 0) + 1);
   }
-  const sizeOf = (player: Player) => {
-    const key = delegationKey(player);
-    return key === '' ? 0 : (size.get(key) ?? 0);
-  };
+  const sizeOf = (player: P) =>
+    Math.max(0, ...delegationsOf(player).map(({ key }) => size.get(key) ?? 0));
   const order = shuffle(players, random).sort((a, b) => sizeOf(b) - sizeOf(a));
   for (const player of order) {
-    const key = delegationKey(player);
-    const same = (group: Group) =>
-      key === '' ? 0 : group.players.filter((member) => delegationKey(member) === key).length;
+    const same = (group: Group<P>) =>
+      group.players.filter((member) => sameDelegation(member, player)).length;
     const open = groups.filter((group, index) => group.players.length < (capacity[index] ?? 0));
     const fewest = Math.min(...open.map(same));
     const candidates = open.filter((group) => same(group) === fewest);
@@ -291,25 +337,24 @@ function drawWithoutSeeds(players: Player[], groupCount: number, random: () => n
   return groups;
 }
 
-/** Pairs of players of the same delegation inside a group. */
-function clashPairs(group: Group): number {
-  const counts = new Map<string, number>();
-  for (const player of group.players) {
-    const key = delegationKey(player);
-    if (key !== '') counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return [...counts.values()].reduce((sum, count) => sum + (count * (count - 1)) / 2, 0);
+/** Pairs of participants of the same delegation inside a group. */
+function clashPairs(group: Group<Participant>): number {
+  let count = 0;
+  group.players.forEach((a, index) => {
+    for (const b of group.players.slice(index + 1)) if (sameDelegation(a, b)) count++;
+  });
+  return count;
 }
 
-/** Swaps players between groups whenever that leaves fewer same-delegation pairs. */
-function spreadDelegations(groups: Group[]): void {
+/** Swaps participants between groups whenever that leaves fewer same-delegation pairs. */
+function spreadDelegations<P extends Participant>(groups: Group<P>[]): void {
   let improved = true;
   while (improved) {
     improved = false;
     search: for (const first of groups) {
       if (clashPairs(first) === 0) continue;
       for (const [i, a] of first.players.entries()) {
-        if (delegationKey(a) === '') continue;
+        if (withoutDelegation(a)) continue;
         for (const second of groups) {
           if (second === first) continue;
           for (const [j, b] of second.players.entries()) {
@@ -347,8 +392,13 @@ export function setWinner(
 }
 
 export interface MatchSummary {
-  /** Sets won by each player. */
+  /** Sets won by each player (in an encounter: matches won by each team). */
   sets: [number, number];
+  /**
+   * Encounter only: sets won by each team in its decided matches (a tie-break between teams,
+   * after the matches).
+   */
+  subSets?: [number, number];
   /** Game points won by each player in the decided sets. */
   points: [number, number];
   /** Number of sets that count toward the result. */
@@ -412,10 +462,59 @@ function finalScoreSummary(score: FinalScore | undefined, rules: GroupRules): Ma
   };
 }
 
+/**
+ * An encounter between two teams: its matches count in order until a team wins 3 (the rest
+ * aren't played; anything entered in them doesn't count). A team that didn't show up loses
+ * 3-0, each match as a walkover.
+ */
+function encounterSummary(result: MatchResult, rules: GroupRules): MatchSummary {
+  const won: [number, number] = [0, 0];
+  const subSets: [number, number] = [0, 0];
+  const points: [number, number] = [0, 0];
+  if (result.walkover !== undefined) {
+    const game = walkoverSummary(result.walkover, rules);
+    const winner = game.winner ?? 0;
+    won[winner] = ENCOUNTER_GAMES_TO_WIN;
+    subSets[winner] = game.sets[winner] * ENCOUNTER_GAMES_TO_WIN;
+    points[winner] = game.points[winner] * ENCOUNTER_GAMES_TO_WIN;
+    return { ...game, sets: won, subSets, points, decidedSets: ENCOUNTER_GAMES_TO_WIN };
+  }
+  let started = false;
+  let decided = 0;
+  for (const game of (result.games ?? []).slice(0, ENCOUNTER_GAMES)) {
+    if (won[0] === ENCOUNTER_GAMES_TO_WIN || won[1] === ENCOUNTER_GAMES_TO_WIN) break;
+    const summary = summarizeMatch(game ?? undefined, rules);
+    if (summary.started) started = true;
+    if (summary.winner === null) continue;
+    won[summary.winner]++;
+    subSets[0] += summary.sets[0];
+    subSets[1] += summary.sets[1];
+    points[0] += summary.points[0];
+    points[1] += summary.points[1];
+    decided++;
+  }
+  const finished = won[0] === ENCOUNTER_GAMES_TO_WIN || won[1] === ENCOUNTER_GAMES_TO_WIN;
+  return {
+    sets: won,
+    subSets,
+    points,
+    decidedSets: decided,
+    started,
+    finished,
+    winner: finished ? (won[0] > won[1] ? 0 : 1) : null,
+    walkover: false,
+  };
+}
+
+/**
+ * How a match stands: sets won, game points, finished, winner. An encounter between two teams
+ * (see isEncounter) counts its matches instead: `sets` are the matches each team won.
+ */
 export function summarizeMatch(
   result: MatchResult | undefined,
   rules: GroupRules = DEFAULT_RULES,
 ): MatchSummary {
+  if (result && isEncounter(result)) return encounterSummary(result, rules);
   if (result?.walkover !== undefined) return walkoverSummary(result.walkover, rules);
   if (rules.scoring === 'sets') return finalScoreSummary(result?.score, rules);
   // A final score entered under the other mode still counts as "something was entered".
@@ -498,15 +597,20 @@ export function findMatch(
   return { matchIndex, side: pairings[matchIndex]?.[0] === rowIndex ? 0 : 1 };
 }
 
-export interface StandingRow {
-  player: Player;
+export interface StandingRow<P extends Participant = Player> {
+  /** The player (or team). */
+  player: P;
   /** Player's number inside the group (1-6). */
   number: number;
   played: number;
   won: number;
   lost: number;
+  /** Sets won and lost (teams: matches won and lost in their encounters). */
   setsFor: number;
   setsAgainst: number;
+  /** Teams only: sets won and lost in their encounters' matches (0 for players). */
+  subSetsFor: number;
+  subSetsAgainst: number;
   pointsFor: number;
   pointsAgainst: number;
   /** Group points (by default 2 per win, 1 per loss, 0 per W.O.). */
@@ -521,54 +625,67 @@ export interface StandingRow {
  * Criterion that broke a tie: 'draw' when every criterion was equal and the organizer set the
  * order (by a draw); 'unresolved' while that order is missing.
  */
-export type TieCriterion = 'matchPoints' | 'sets' | 'points' | 'draw' | 'unresolved';
+export type TieCriterion =
+  | 'matchPoints'
+  | 'sets'
+  /** Teams: sets of their encounters' matches (`sets` are those matches). */
+  | 'subSets'
+  | 'points'
+  | 'draw'
+  | 'unresolved';
 
 /** Results of the tied players counting only the matches played between them. */
-export interface TieStats {
-  row: StandingRow;
+export interface TieStats<P extends Participant = Player> {
+  row: StandingRow<P>;
   matchPoints: number;
+  /** Sets (teams: matches) won and lost. */
   setsWon: number;
   setsLost: number;
+  /** Teams only: sets of their matches. */
+  subSetsWon: number;
+  subSetsLost: number;
   pointsWon: number;
   pointsLost: number;
 }
 
-export interface TieDetail {
+export interface TieDetail<P extends Participant = Player> {
   /** Group points shared by the tied players. */
   points: number;
   /** Tied players in their final order, with their results between them. */
-  players: TieStats[];
+  players: TieStats<P>[];
   decidedBy: TieCriterion;
 }
 
-export interface GroupTable {
+export interface GroupTable<P extends Participant = Player> {
   /** Rows in the group's player order (1-4), each with its position. */
-  rows: StandingRow[];
+  rows: StandingRow<P>[];
   /** Every tie on group points (2 or more players), resolved or not. */
-  ties: TieDetail[];
+  ties: TieDetail<P>[];
 }
 
-interface DecidedMatch {
-  home: StandingRow;
-  away: StandingRow;
+interface DecidedMatch<P extends Participant> {
+  home: StandingRow<P>;
+  away: StandingRow<P>;
   summary: MatchSummary;
 }
 
 /** Results of `players` counting only the matches between them. */
-function statsBetween(
-  players: StandingRow[],
-  decided: DecidedMatch[],
+function statsBetween<P extends Participant>(
+  players: StandingRow<P>[],
+  decided: DecidedMatch<P>[],
   { points: score }: GroupRules,
-): TieStats[] {
-  const stats = players.map((row): TieStats => ({
+): TieStats<P>[] {
+  const stats = players.map((row): TieStats<P> => ({
     row,
     matchPoints: 0,
     setsWon: 0,
     setsLost: 0,
+    subSetsWon: 0,
+    subSetsLost: 0,
     pointsWon: 0,
     pointsLost: 0,
   }));
-  const find = (row: StandingRow) => stats.find((entry) => entry.row === row);
+  const find = (row: StandingRow<P>) => stats.find((entry) => entry.row === row);
 
   for (const { home, away, summary } of decided) {
     const h = find(home);
@@ -578,6 +695,11 @@ function statsBetween(
     h.setsLost += summary.sets[1];
     a.setsWon += summary.sets[1];
     a.setsLost += summary.sets[0];
+    const [homeSubSets, awaySubSets] = summary.subSets ?? [0, 0];
+    h.subSetsWon += homeSubSets;
+    h.subSetsLost += awaySubSets;
+    a.subSetsWon += awaySubSets;
+    a.subSetsLost += homeSubSets;
     h.pointsWon += summary.points[0];
     h.pointsLost += summary.points[1];
     a.pointsWon += summary.points[1];
@@ -596,34 +718,41 @@ function compareRatio(aWon: number, aLost: number, bWon: number, bLost: number):
 
 const TIE_CRITERIA: [
   Exclude<TieCriterion, 'draw' | 'unresolved'>,
-  (a: TieStats, b: TieStats) => number,
+  (a: TieStats<Participant>, b: TieStats<Participant>) => number,
 ][] = [
   ['matchPoints', (a, b) => b.matchPoints - a.matchPoints],
   ['sets', (a, b) => compareRatio(a.setsWon, a.setsLost, b.setsWon, b.setsLost)],
+  ['subSets', (a, b) => compareRatio(a.subSetsWon, a.subSetsLost, b.subSetsWon, b.subSetsLost)],
   ['points', (a, b) => compareRatio(a.pointsWon, a.pointsLost, b.pointsWon, b.pointsLost)],
 ];
 
+/** Ranking order (best first) for players no result separates. */
+const byRanking = (a: StandingRow<Participant>, b: StandingRow<Participant>) =>
+  (rankingOf(b.player) ?? 0) - (rankingOf(a.player) ?? 0);
+
 /**
  * ITTF tie-break: order tied players using ONLY the matches between them —
- * match points → set ratio → point ratio (only when set points are entered). When a
- * criterion separates some players but leaves others still tied, the remaining ones
- * restart from match points among themselves.
+ * match points → set ratio → point ratio (only when set points are entered). Teams: match
+ * points → ratio of matches → of sets → of points. When a criterion separates some players
+ * but leaves others still tied, the remaining ones restart from match points among themselves.
  */
-function resolveTie(
-  players: StandingRow[],
-  decided: DecidedMatch[],
+function resolveTie<P extends Participant>(
+  players: StandingRow<P>[],
+  decided: DecidedMatch<P>[],
   rules: GroupRules,
   /** The organizer's order for a tie nothing breaks (the group's `tieOrder`). */
   tieOrder: string[] = [],
-): { order: StandingRow[]; decidedBy: TieCriterion } {
+): { order: StandingRow<P>[]; decidedBy: TieCriterion } {
   const stats = statsBetween(players, decided, rules);
+  const teams = decided.some(({ summary }) => summary.subSets !== undefined);
   const criteria = TIE_CRITERIA.filter(
-    ([criterion]) => criterion !== 'points' || rules.scoring === 'points',
+    ([criterion]) =>
+      (criterion !== 'points' || rules.scoring === 'points') && (criterion !== 'subSets' || teams),
   );
 
   for (const [criterion, compare] of criteria) {
     const sorted = stats.toSorted(compare);
-    const buckets: TieStats[][] = [];
+    const buckets: TieStats<P>[][] = [];
     for (const entry of sorted) {
       const last = buckets.at(-1);
       if (last && compare(last[0] ?? entry, entry) === 0) last.push(entry);
@@ -656,23 +785,20 @@ function resolveTie(
   }
   // Otherwise it's unresolved (to be settled by a draw); keep ranking order meanwhile.
   for (const row of players) row.tieUnresolved = true;
-  return {
-    order: players.toSorted((a, b) => (b.player.ranking ?? 0) - (a.player.ranking ?? 0)),
-    decidedBy: 'unresolved',
-  };
+  return { order: players.toSorted(byRanking), decidedBy: 'unresolved' };
 }
 
 /**
  * Group table: rows in the group's player order (1-4) with positions, plus the detail
  * of every tie on group points (points per `rules`); ties follow resolveTie().
  */
-export function computeGroupTable(
-  group: Group,
+export function computeGroupTable<P extends Participant = Player>(
+  group: Group<P>,
   groupIndex: number,
   results: Results,
   rules: GroupRules = DEFAULT_RULES,
-): GroupTable {
-  const rows: StandingRow[] = group.players.map((player, index) => ({
+): GroupTable<P> {
+  const rows: StandingRow<P>[] = group.players.map((player, index) => ({
     player,
     number: index + 1,
     played: 0,
@@ -680,13 +806,15 @@ export function computeGroupTable(
     lost: 0,
     setsFor: 0,
     setsAgainst: 0,
+    subSetsFor: 0,
+    subSetsAgainst: 0,
     pointsFor: 0,
     pointsAgainst: 0,
     points: 0,
     position: 0,
     tieUnresolved: false,
   }));
-  const decided: DecidedMatch[] = [];
+  const decided: DecidedMatch<P>[] = [];
 
   pairingsFor(group.players.length).forEach(([first, second], matchIndex) => {
     const home = rows[first];
@@ -700,6 +828,11 @@ export function computeGroupTable(
     home.setsAgainst += summary.sets[1];
     away.setsFor += summary.sets[1];
     away.setsAgainst += summary.sets[0];
+    const [homeSubSets, awaySubSets] = summary.subSets ?? [0, 0];
+    home.subSetsFor += homeSubSets;
+    home.subSetsAgainst += awaySubSets;
+    away.subSetsFor += awaySubSets;
+    away.subSetsAgainst += homeSubSets;
     home.pointsFor += summary.points[0];
     home.pointsAgainst += summary.points[1];
     away.pointsFor += summary.points[1];
@@ -714,13 +847,13 @@ export function computeGroupTable(
   });
 
   // Group by points (highest first); players sharing points go through the tie-break.
-  const ranked: StandingRow[] = [];
-  const ties: TieDetail[] = [];
+  const ranked: StandingRow<P>[] = [];
+  const ties: TieDetail<P>[] = [];
   const pointValues = [...new Set(rows.map((row) => row.points))].sort((a, b) => b - a);
   for (const points of pointValues) {
     const tied = rows.filter((row) => row.points === points);
     if (tied.length === 1 || points === 0) {
-      ranked.push(...tied.toSorted((a, b) => (b.player.ranking ?? 0) - (a.player.ranking ?? 0)));
+      ranked.push(...tied.toSorted(byRanking));
       continue;
     }
     const { order, decidedBy } = resolveTie(tied, decided, rules, group.tieOrder);
@@ -740,13 +873,13 @@ export function computeGroupTable(
  * The players finishing 1st, 2nd… (`count` places) once the group is finished; null for a
  * place that isn't decided yet (group unfinished, or an unresolved tie across the cut).
  */
-export function getQualifiers(
-  group: Group,
+export function getQualifiers<P extends Participant = Player>(
+  group: Group<P>,
   groupIndex: number,
   results: Results,
   count: number,
   rules: GroupRules = DEFAULT_RULES,
-): (StandingRow | null)[] {
+): (StandingRow<P> | null)[] {
   const empty = Array.from({ length: count }, () => null);
   if (countFinished(group, groupIndex, results, rules) < pairingsFor(group.players.length).length) {
     return empty;
@@ -765,12 +898,12 @@ export function getQualifiers(
 }
 
 /** Rows in the group's player order (1-4) with each player's position. */
-export function computeStandings(
-  group: Group,
+export function computeStandings<P extends Participant = Player>(
+  group: Group<P>,
   groupIndex: number,
   results: Results,
   rules: GroupRules = DEFAULT_RULES,
-): StandingRow[] {
+): StandingRow<P>[] {
   return computeGroupTable(group, groupIndex, results, rules).rows;
 }
 
@@ -788,9 +921,9 @@ export function anyResults(results: Results): boolean {
 }
 
 /** Where a player currently is: group index and position (0-based), or null. */
-export function locatePlayer(
-  groups: Group[],
-  player: Player,
+export function locatePlayer<P extends Participant>(
+  groups: Group<P>[],
+  player: P,
 ): { groupIndex: number; position: number } | null {
   for (const [groupIndex, group] of groups.entries()) {
     const position = group.players.indexOf(player);
@@ -806,12 +939,12 @@ export function locatePlayer(
  * fill end up without a group. Nobody is ever duplicated.
  * Returns the new groups and the indexes of every group touched.
  */
-export function replaceGroupPlayers(
-  groups: Group[],
+export function replaceGroupPlayers<P extends Participant>(
+  groups: Group<P>[],
   groupIndex: number,
-  players: Player[],
-): { groups: Group[]; touched: number[] } {
-  const next = groups.map((group): Group => ({ ...group, players: [...group.players] }));
+  players: P[],
+): { groups: Group<P>[]; touched: number[] } {
+  const next = groups.map((group): Group<P> => ({ ...group, players: [...group.players] }));
   const target = next[groupIndex];
   const leaving = target.players.filter((player) => !players.includes(player));
   const touched = new Set([groupIndex]);
@@ -833,7 +966,7 @@ export function replaceGroupPlayers(
 
 /** Number of finished matches in a group. */
 export function countFinished(
-  group: Group,
+  group: Group<Participant>,
   groupIndex: number,
   results: Results,
   rules: GroupRules = DEFAULT_RULES,
@@ -844,6 +977,6 @@ export function countFinished(
 }
 
 /** Total matches of a group (depends on its size). */
-export function matchCount(group: Group): number {
+export function matchCount(group: Group<Participant>): number {
   return pairingsFor(group.players.length).length;
 }

@@ -60,34 +60,65 @@ export interface Pair {
   members: [Player, Player];
 }
 
+/** The team modality. */
+export const TEAM_MODALITY = 'Equipos';
+
 /**
- * Who plays a competition: a player (Individual) or a pair (Dobles, Dobles mixtos). The draw,
- * the group tables and the bracket work on participants.
+ * Players of a delegation who play the team event together (2 to 4, as the system allows), in
+ * one category: the older of its players' own ones. Men's and women's teams are apart.
  */
-export type Participant = Player | Pair;
+export interface Team {
+  id: string;
+  modality: typeof TEAM_MODALITY;
+  category: string;
+  /** Its code in the federation's list (column TEAM, "102"); null when made by hand. */
+  label: string | null;
+  /** "ANTIOQUIA", or "ANTIOQUIA 2" when the delegation has more than one in its competition. */
+  name: string;
+  members: Player[];
+}
+
+/**
+ * Who plays a competition: a player (Individual), a pair (Dobles, Dobles mixtos) or a team
+ * (Equipos). The draw, the group tables and the bracket work on participants.
+ */
+export type Participant = Player | Pair | Team;
 
 export function isPair(participant: Participant): participant is Pair {
-  return 'members' in participant;
+  return 'members' in participant && participant.modality !== TEAM_MODALITY;
 }
 
-/** The players of a participant: the player, or the pair's two. */
-export function playersOf(participant: Participant): Player[] {
-  return isPair(participant) ? participant.members : [participant];
+export function isTeam(participant: Participant): participant is Team {
+  return 'members' in participant && participant.modality === TEAM_MODALITY;
 }
+
+/** The players of a participant: the player, or the pair's two, or the team's. */
+export function playersOf(participant: Participant): Player[] {
+  return 'members' in participant ? participant.members : [participant];
+}
+
+/** Players of a team whose rankings make the team's (3; 2 in the Corbillon system). */
+export const TEAM_RANKED_PLAYERS = 3;
 
 /**
- * Ranking used to seed and order: the player's, or the sum of the pair's two (null only when
- * neither has one).
+ * Ranking used to seed and order: the player's, the sum of the pair's two, or the sum of the
+ * team's best `teamRanked` (null only when none has one).
  */
-export function rankingOf(participant: Participant): number | null {
+export function rankingOf(
+  participant: Participant,
+  teamRanked: number = TEAM_RANKED_PLAYERS,
+): number | null {
   const rankings = playersOf(participant)
     .map((player) => player.ranking)
-    .filter((ranking): ranking is number => ranking !== null);
-  return rankings.length === 0 ? null : rankings.reduce((total, ranking) => total + ranking, 0);
+    .filter((ranking): ranking is number => ranking !== null)
+    .sort((a, b) => b - a);
+  const counted = isTeam(participant) ? rankings.slice(0, teamRanked) : rankings;
+  return counted.length === 0 ? null : counted.reduce((total, ranking) => total + ranking, 0);
 }
 
-/** "Ana Pérez", or "Ana Pérez / Eva Gil" for a pair. */
+/** "Ana Pérez", "Ana Pérez / Eva Gil" for a pair, or the team's name. */
 export function participantName(participant: Participant): string {
+  if (isTeam(participant)) return participant.name;
   return playersOf(participant)
     .map((player) => player.name)
     .join(' / ');
@@ -124,9 +155,17 @@ export function individualPlayers(players: Player[]): Player[] {
   return players.filter((player) => player.modalities.individual);
 }
 
-/** Highest ranking first; those without ranking go last (keeping their order). */
-export function sortByRanking<T extends Participant>(participants: T[]): T[] {
-  return participants.toSorted((a, b) => (rankingOf(b) ?? -1) - (rankingOf(a) ?? -1));
+/**
+ * Highest ranking first; those without ranking go last (keeping their order). `teamRanked`:
+ * see rankingOf.
+ */
+export function sortByRanking<T extends Participant>(
+  participants: T[],
+  teamRanked: number = TEAM_RANKED_PLAYERS,
+): T[] {
+  return participants.toSorted(
+    (a, b) => (rankingOf(b, teamRanked) ?? -1) - (rankingOf(a, teamRanked) ?? -1),
+  );
 }
 
 /** Written as a delegation, but meaning "none": these players never clash with anyone. */
@@ -159,11 +198,17 @@ export function delegationKey(player: Player): string {
 
 /**
  * The (real) delegations a participant represents, each once, as written on its first player:
- * one for a player, one or two for a pair (two players of different leagues).
+ * one for a player, one or two for a pair (two players of different leagues), usually one for
+ * a team.
  */
 export function delegationsOf(participant: Participant): { key: string; name: string }[] {
+  return delegationsOfPlayers(playersOf(participant));
+}
+
+/** The (real) delegations of some players, each once, as written on the first of them. */
+export function delegationsOfPlayers(players: Player[]): { key: string; name: string }[] {
   const seen = new Map<string, string>();
-  for (const player of playersOf(participant)) {
+  for (const player of players) {
     const key = delegationKey(player);
     if (key !== '' && !seen.has(key)) seen.set(key, player.delegation.trim());
   }
