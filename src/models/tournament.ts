@@ -189,14 +189,16 @@ export interface ProgramDay {
 export interface Program {
   days: ProgramDay[];
   /**
-   * How long a row lasts, in minutes: a row with a whole group takes `group`; any other row
-   * (single matches) takes `match`. Each row starts where the previous one ends.
+   * How long a row lasts, in minutes: a row with a whole group takes `group`; a row with an
+   * encounter of Equipos (a group's or a round's), `encounter` (the longer of the two if it
+   * has both); any other row (single matches) takes `match`. Each row starts where the
+   * previous one ends (the frontend works the times out).
    */
-  minutes: { match: number; group: number };
+  minutes: { match: number; group: number; encounter: number };
 }
 
-/** Default lengths: a match 20 minutes, a whole group on a table 1 hour. */
-export const DEFAULT_PROGRAM_MINUTES = { match: 20, group: 60 };
+/** Default lengths: a match 20 minutes, a whole group on a table 1 hour, an encounter 90'. */
+export const DEFAULT_PROGRAM_MINUTES = { match: 20, group: 60, encounter: 90 };
 
 /**
  * One competition of a tournament (a category in a division): its players and its stage.

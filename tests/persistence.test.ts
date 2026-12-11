@@ -161,7 +161,7 @@ describe('Datos guardados en PostgreSQL', () => {
     const program = await call('PUT', `${STAGE}/programacion/grilla`, token, {
       code: 'im',
       program: {
-        minutes: { match: 25, group: 70 },
+        minutes: { match: 25, group: 70, encounter: 100 },
         days: [
           {
             id: 'd1',
@@ -417,7 +417,13 @@ describe('Esquema y mantenimiento', () => {
         [men, group, luis, juan],
       );
 
-      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5]);
+      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6]);
+      // Migration 6: an existing tournament's encounters last the default 90'.
+      const [lengths] = await query<{ minutos_encuentro: number }>(
+        'SELECT minutos_encuentro FROM torneos WHERE id = $1',
+        [id],
+      );
+      assert.equal(lengths.minutos_encuentro, 90);
 
       const [converted] = await query<{ ramas: string; modalidades: string[] }>(
         `SELECT t.ramas::text AS ramas,

@@ -658,12 +658,19 @@ CREATE UNIQUE INDEX juego_tarjetas_un_tiempo_fuera ON juego_tarjetas (partido_id
 UPDATE modalidades SET disponible = true WHERE codigo = 'equipos';
 `;
 
+/** Equipos: a row of the program with encounters lasts its own time (an encounter, 90'). */
+const ENCOUNTER_MINUTES = `
+ALTER TABLE torneos ADD COLUMN minutos_encuentro smallint NOT NULL DEFAULT 90
+  CHECK (minutos_encuentro BETWEEN 5 AND 480);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
   { version: 3, name: 'modalidades y parejas', sql: PAIRS },
   { version: 4, name: 'dobles y mixtos disponibles', sql: DOUBLES_AVAILABLE },
   { version: 5, name: 'equipos y encuentros', sql: TEAMS },
+  { version: 6, name: 'duración de los encuentros', sql: ENCOUNTER_MINUTES },
 ];
 
 /** What the migrations need from the database. */

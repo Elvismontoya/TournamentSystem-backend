@@ -259,6 +259,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     tercer_puesto: settings.thirdPlaceMatch,
     minutos_partido: tournament.program.minutes.match,
     minutos_grupo: tournament.program.minutes.group,
+    minutos_encuentro: tournament.program.minutes.encounter,
     ramas: settings.divisions,
     sistema_equipos: settings.teamSystem,
   });
@@ -691,6 +692,7 @@ interface TournamentRow {
   tercer_puesto: boolean;
   minutos_partido: number;
   minutos_grupo: number;
+  minutos_encuentro: number;
   ramas: Division[];
   sistema_equipos: TeamSystem;
 }
@@ -834,7 +836,7 @@ const TOURNAMENT_DATA = `SELECT
            fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin, lugar, mesas,
            tamano_grupo, clasificados_por_grupo, sembrado, puntuacion, sets_grupo, sets_llaves,
            puntos_set, margen_set, puntos_victoria, puntos_derrota, puntos_wo, tercer_puesto,
-           minutos_partido, minutos_grupo, ramas, sistema_equipos
+           minutos_partido, minutos_grupo, minutos_encuentro, ramas, sistema_equipos
     FROM torneos WHERE id = $1) x) AS torneo,
   ${list('SELECT modalidad_id, orden FROM torneo_modalidades WHERE torneo_id = $1', 'x.orden')} AS modalidades,
   ${list('SELECT id, modalidad_id, categoria_id, rama, orden, codigo FROM competencias WHERE torneo_id = $1', 'x.orden')} AS competencias,
@@ -1240,7 +1242,14 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
     pairs,
     teams,
     stages,
-    program: { days, minutes: { match: row.minutos_partido, group: row.minutos_grupo } },
+    program: {
+      days,
+      minutes: {
+        match: row.minutos_partido,
+        group: row.minutos_grupo,
+        encounter: row.minutos_encuentro,
+      },
+    },
     eventCodes,
   };
   return { tournament, ids };

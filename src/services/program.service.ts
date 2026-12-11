@@ -198,7 +198,10 @@ function checkedProgram(
   return { days, minutes: checkedMinutes(isObject(value) ? value.minutes : undefined) };
 }
 
-/** Lengths of a match and of a whole group, in minutes (5 to 8 hours); defaults if not sent. */
+/**
+ * Lengths of a match, of a whole group and of an encounter (Equipos), in minutes (5 to 8
+ * hours); defaults if not sent (the encounter's alone too, for clients that don't send it).
+ */
 function checkedMinutes(value: unknown): Program['minutes'] {
   if (value === undefined || value === null) return { ...DEFAULT_PROGRAM_MINUTES };
   const sent = isObject(value) ? value : {};
@@ -208,7 +211,14 @@ function checkedMinutes(value: unknown): Program['minutes'] {
     }
     return entry;
   };
-  return { match: minutes(sent.match, 'un partido'), group: minutes(sent.group, 'un grupo') };
+  return {
+    match: minutes(sent.match, 'un partido'),
+    group: minutes(sent.group, 'un grupo'),
+    encounter:
+      sent.encounter === undefined
+        ? DEFAULT_PROGRAM_MINUTES.encounter
+        : minutes(sent.encounter, 'un encuentro'),
+  };
 }
 
 /** The competition's short code: 1 to 8 letters or digits, or null/"" for the default. */
