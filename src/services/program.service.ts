@@ -11,6 +11,7 @@ import {
   DEFAULT_PROGRAM_MINUTES,
   directEntrants,
   isDirectKnockout,
+  isTeamCompetition,
   playsDirect,
   scopeOf,
   type Program,
@@ -61,10 +62,14 @@ function date(value: unknown): string {
   return value;
 }
 
-/** What a competition has drawn: matches per group (in order of play) and its bracket size. */
+/**
+ * What a competition has drawn: matches per group (in order of play) and its bracket size;
+ * `byEncounter`, Equipos: its groups are programmed encounter by encounter, never whole.
+ */
 interface Drawn {
   groupMatches: number[];
   bracket: number;
+  byEncounter: boolean;
 }
 
 const isIndex = (value: unknown, below: number): value is number =>
@@ -94,7 +99,15 @@ function item(
         `${where}: «${competition}» tiene ${String(drawn.groupMatches.length)} grupos.`,
       );
     }
-    if (value.kind === 'group') return { kind: 'group', competition, groupIndex };
+    if (value.kind === 'group') {
+      if (drawn.byEncounter) {
+        throw new HttpError(
+          400,
+          `${where}: «${competition}» se programa por encuentro, no por grupo completo.`,
+        );
+      }
+      return { kind: 'group', competition, groupIndex };
+    }
     const { matchIndex } = value;
     if (!isIndex(matchIndex, drawn.groupMatches[groupIndex] ?? 0)) {
       throw new HttpError(
@@ -264,7 +277,14 @@ export function saveProgram(
             isDirectKnockout(competition) ? 'aún no tiene 2 parejas' : 'aún no tiene 2 equipos',
           ];
         }
-        return [key, { groupMatches: [], bracket: knockout?.size ?? bracketSize(entrants) }];
+        return [
+          key,
+          {
+            groupMatches: [],
+            bracket: knockout?.size ?? bracketSize(entrants),
+            byEncounter: isTeamCompetition(competition),
+          },
+        ];
       }
       if (!groups || groups.length === 0) return [key, 'aún no tiene grupos sorteados'];
       return [
@@ -273,6 +293,7 @@ export function saveProgram(
           groupMatches: groups.map((group) => pairingsFor(group.players.length).length),
           bracket:
             knockout?.size ?? bracketSize(groups.length * tournament.settings.qualifiersPerGroup),
+          byEncounter: isTeamCompetition(competition),
         },
       ];
     }),

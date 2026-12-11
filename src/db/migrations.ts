@@ -736,6 +736,19 @@ UNION SELECT partido_id, 1 FROM alineacion_dobles
 UNION SELECT partido_id, 1 FROM alineacion_eleccion;
 `;
 
+/**
+ * Equipos: an encounter lasts 2 hours by default (those still at the old 90' take it), and
+ * their groups are programmed encounter by encounter, never whole (those cells go).
+ */
+const ENCOUNTER_BY_ENCOUNTER = `
+ALTER TABLE torneos ALTER COLUMN minutos_encuentro SET DEFAULT 120;
+UPDATE torneos SET minutos_encuentro = 120 WHERE minutos_encuentro = 90;
+
+DELETE FROM programa_celdas c
+USING competencias co JOIN modalidades m ON m.id = co.modalidad_id
+WHERE c.competencia_id = co.id AND c.tipo = 'grupo' AND m.codigo = 'equipos';
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -746,6 +759,11 @@ export const MIGRATIONS: Migration[] = [
   { version: 7, name: 'final directa de equipos', sql: DIRECT_TEAMS },
   { version: 8, name: 'A o B / X o Y a mano', sql: ENCOUNTER_CHOICE },
   { version: 9, name: 'sorteo ABC / XYZ de los encuentros', sql: ENCOUNTER_TOSS },
+  {
+    version: 10,
+    name: 'encuentros de 2 horas, programados uno a uno',
+    sql: ENCOUNTER_BY_ENCOUNTER,
+  },
 ];
 
 /** What the migrations need from the database. */

@@ -357,6 +357,38 @@ describe('Equipos', () => {
     assert.equal((await request('DELETE', `${id}/participantes/${a2}`)).status, 409);
   });
 
+  it('la programación de equipos va por encuentro, nunca por grupo completo', async () => {
+    const grid = `${stage}/programacion/grilla`;
+    const withCell = (cell: Record<string, unknown>) => ({
+      program: {
+        days: [
+          {
+            id: 'd1',
+            date: '2026-12-05',
+            rows: [
+              {
+                id: 'r1',
+                start: '08:00',
+                end: '10:00',
+                pause: null,
+                cells: { '1': { competition: key, groupIndex: 0, ...cell } },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const whole = await request('PUT', grid, withCell({ kind: 'group' }));
+    assert.equal(whole.status, 400);
+    assert.match(String(whole.data.error), /por encuentro/);
+    const one = await request('PUT', grid, withCell({ kind: 'match', matchIndex: 0 }));
+    assert.equal(one.status, 200);
+    // An encounter lasts 2 hours by default.
+    assert.equal((one.data.program as { minutes: { encounter: number } }).minutes.encounter, 120);
+    const cleared = await request('PUT', grid, { program: { days: [] } });
+    assert.equal(cleared.status, 200);
+  });
+
   it('un encuentro: alineación, dobles y sus partidos hasta que un equipo gana 3', async () => {
     const target = { phase: 'groups', groupIndex: 0, matchIndex: 0 };
     const match = competition(view).groupStage?.groups[0]?.matches[0];

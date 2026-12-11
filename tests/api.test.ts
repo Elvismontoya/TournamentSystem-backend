@@ -1197,11 +1197,11 @@ describe('Crear torneo', () => {
     });
     assert.deepEqual(programmed.data.eventCodes, { 'Sub 11 · Mixto': 'IM' });
     assert.equal((programmed.data.program as { days: unknown[] }).days.length, 1);
-    // Without the lengths, the defaults (an encounter of Equipos, 90').
+    // Without the lengths, the defaults (an encounter of Equipos, 2 hours).
     assert.deepEqual((programmed.data.program as { minutes: unknown }).minutes, {
       match: 20,
       group: 60,
-      encounter: 90,
+      encounter: 120,
     });
     const timed = await request('PUT', grid, {
       program: { days: [day], minutes: { match: 25, group: 70, encounter: 100 } },
@@ -1217,7 +1217,7 @@ describe('Crear torneo', () => {
       program: { days: [day], minutes: { match: 25, group: 70 } },
       code: 'im',
     });
-    assert.equal((older.data.program as { minutes: { encounter: number } }).minutes.encounter, 90);
+    assert.equal((older.data.program as { minutes: { encounter: number } }).minutes.encounter, 120);
     const tooLong = await request('PUT', grid, {
       program: { days: [day], minutes: { match: 25, group: 70, encounter: 600 } },
     });

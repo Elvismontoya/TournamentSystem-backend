@@ -197,8 +197,8 @@ export interface Program {
   minutes: { match: number; group: number; encounter: number };
 }
 
-/** Default lengths: a match 20 minutes, a whole group on a table 1 hour, an encounter 90'. */
-export const DEFAULT_PROGRAM_MINUTES = { match: 20, group: 60, encounter: 90 };
+/** Default lengths: a match 20 minutes, a whole group on a table 1 hour, an encounter 2 hours. */
+export const DEFAULT_PROGRAM_MINUTES = { match: 20, group: 60, encounter: 120 };
 
 /**
  * One competition of a tournament (a category in a division): its players and its stage.
