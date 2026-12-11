@@ -8,7 +8,8 @@ import { delegationsOfPlayers, nameKey, type Gender, type Player } from './playe
 
 /**
  * How an encounter is played (5 matches; the first team to win 3 wins it):
- * - Olímpico: A–X, B–Y, doubles (C with A or B – Z with X or Y), A or B–Z, C–X or Y.
+ * - Olímpico: A–X, B–Y, doubles (C with A or B – Z with X or Y), A or B–Z, C–X or Y (who plays
+ *   «A o B» and «X o Y» is entered by the referee, like the doubles).
  * - Olímpico modificado: doubles first, then A–X, B–Y, A–Y, B–X.
  * - Corbillon: A–X, B–Y, doubles (any two of each team), A–Y, B–X.
  */
@@ -171,13 +172,13 @@ export function teamNames(teams: NamedTeam[]): Map<string, string> {
 
 /**
  * Who plays one side of a match of the encounter: the player at a position (0 = A/X, 1 = B/Y,
- * 2 = C/Z), the side's doubles, or (Olímpico) the one of A/B (X/Y) who didn't play the doubles.
+ * 2 = C/Z), the side's doubles, or (Olímpico) the one of A/B (X/Y) the referee chose.
  */
-type GameSide = { kind: 'position'; index: number } | { kind: 'doubles' } | { kind: 'rest' };
+type GameSide = { kind: 'position'; index: number } | { kind: 'doubles' } | { kind: 'chosen' };
 
 const at = (index: number): GameSide => ({ kind: 'position', index });
 const DOUBLES: GameSide = { kind: 'doubles' };
-const REST: GameSide = { kind: 'rest' };
+const CHOSEN: GameSide = { kind: 'chosen' };
 
 /** The matches of each system, in order: who plays on each side. */
 const GAMES: Record<TeamSystem, [GameSide, GameSide][]> = {
@@ -185,8 +186,8 @@ const GAMES: Record<TeamSystem, [GameSide, GameSide][]> = {
     [at(0), at(0)],
     [at(1), at(1)],
     [DOUBLES, DOUBLES],
-    [REST, at(2)],
-    [at(2), REST],
+    [CHOSEN, at(2)],
+    [at(2), CHOSEN],
   ],
   'olimpico-modificado': [
     [DOUBLES, DOUBLES],
@@ -209,7 +210,7 @@ function gameSideLabel(system: TeamSystem, side: 0 | 1, game: GameSide): string 
   const letters = POSITION_LETTERS[side];
   const [first, second, third] = letters;
   if (game.kind === 'position') return letters.at(game.index) ?? '';
-  if (game.kind === 'rest') return `${first} o ${second}`;
+  if (game.kind === 'chosen') return `${first} o ${second}`;
   return system === 'corbillon' ? 'Dobles' : `${third} / ${first} o ${second}`;
 }
 
@@ -227,7 +228,10 @@ export function encounterGames(system: TeamSystem): EncounterGame[] {
   }));
 }
 
-/** Who plays a side: the player ids, or null while the lineup (or the doubles) isn't known. */
+/**
+ * Who plays a side: the player ids, or null while the lineup (or the doubles, or the one the
+ * referee chooses) isn't known.
+ */
 function sidePlayers(lineup: TeamLineup, side: 0 | 1, game: GameSide): string[] | null {
   const players = lineup.players[side];
   if (!players) return null;
@@ -235,11 +239,12 @@ function sidePlayers(lineup: TeamLineup, side: 0 | 1, game: GameSide): string[] 
     const id = players.at(game.index);
     return id === undefined ? null : [id];
   }
+  if (game.kind === 'chosen') {
+    const chosen = lineup.chosen[side];
+    return chosen === null ? null : [chosen];
+  }
   const doubles = lineup.doubles[side];
-  if (!doubles) return null;
-  if (game.kind === 'doubles') return [...doubles];
-  const rest = players.slice(0, 2).find((id) => !doubles.includes(id));
-  return rest === undefined ? null : [rest];
+  return doubles ? [...doubles] : null;
 }
 
 /**
@@ -272,6 +277,25 @@ export function lineupProblem(
   if (players.some((id) => !teamPlayers.includes(id))) return 'un jugador no es del equipo';
   if (new Set(players).size !== players.length) return 'un jugador no puede ir en dos posiciones';
   return null;
+}
+
+/**
+ * Why the player the referee chose for «A o B» (match 4) or «X o Y» (match 5) isn't valid, or
+ * null when it is: only in the Copa olímpica, and one of the first two of the side's lineup
+ * (whether or not they played the doubles: the referee decides).
+ */
+export function chosenProblem(
+  system: TeamSystem,
+  side: 0 | 1,
+  players: string[],
+  playerId: string,
+): string | null {
+  const [first, second] = POSITION_LETTERS[side];
+  if (system !== 'olimpico')
+    return `solo en la copa olímpica se elige quién juega ${first} o ${second}`;
+  return players.slice(0, 2).includes(playerId)
+    ? null
+    : `el partido de «${first} o ${second}» lo juega ${first} o ${second} de la alineación`;
 }
 
 /**

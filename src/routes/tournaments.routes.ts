@@ -81,10 +81,11 @@ tournamentsRouter.put(`${stage}/programacion`, owner, controller.setMatchSchedul
 // Cards and time-out (A, AR1, AR2, TO) of one side of any match (groups or knockout)
 tournamentsRouter.put(`${stage}/tarjetas`, owner, controller.setMatchCards);
 
-// Team encounters (groups or knockout; the body names the encounter): each team's lineup and
-// doubles, then each of its matches (game 0-4)
+// Team encounters (groups or knockout; the body names the encounter): each team's lineup,
+// doubles and (Copa olímpica) who plays «A o B» / «X o Y», then each of its matches (game 0-4)
 tournamentsRouter.put(`${stage}/encuentros/alineacion`, owner, controller.setEncounterLineup);
 tournamentsRouter.put(`${stage}/encuentros/dobles`, owner, controller.setEncounterDoubles);
+tournamentsRouter.put(`${stage}/encuentros/eleccion`, owner, controller.setEncounterChosen);
 tournamentsRouter.put(
   `${stage}/encuentros/partidos/:game/sets/:setIndex`,
   owner,

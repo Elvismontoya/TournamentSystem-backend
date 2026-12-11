@@ -122,6 +122,7 @@ the `GET`), with everything already computed.
 | PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                     |
 | PUT    | `/encuentros/alineacion`                                  | `{ …match, side, players: [A, B, C] \| null }` |
 | PUT    | `/encuentros/dobles`                                      | `{ …match, side, players: [a, b] \| null }`    |
+| PUT    | `/encuentros/eleccion` (A o B / X o Y)                    | `{ …match, side, player: id \| null }`         |
 | PUT    | `/encuentros/partidos/:game/sets/:setIndex`               | `{ …match, side, value }`                      |
 | PUT    | `/encuentros/partidos/:game/marcador`                     | `{ …match, side, value }`                      |
 | PUT    | `/encuentros/partidos/:game/wo`                           | `{ …match, absent: 0 \| 1 \| null }`           |

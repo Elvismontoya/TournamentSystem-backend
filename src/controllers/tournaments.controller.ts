@@ -527,6 +527,27 @@ export const setEncounterDoubles: RequestHandler = (request, response) => {
   );
 };
 
+/**
+ * Copa olímpica: who plays «A o B» (side 0, match 4) or «X o Y» (side 1, match 5):
+ * { …target, side, player: id | null }.
+ */
+export const setEncounterChosen: RequestHandler = (request, response) => {
+  const data = body(request);
+  const player = data.player;
+  if (player !== null && typeof player !== 'string') {
+    throw new HttpError(400, '«player» debe ser el id de un jugador o null.');
+  }
+  response.json(
+    service.setEncounterChosen(
+      id(request),
+      category(request),
+      targetOf(data),
+      side(data.side, 'side'),
+      player,
+    ),
+  );
+};
+
 /** One set of one match of an encounter: { …target, side, value }. */
 export const setEncounterGameSet: RequestHandler = (request, response) => {
   const data = body(request);

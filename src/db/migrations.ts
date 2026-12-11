@@ -691,6 +691,35 @@ ALTER TABLE cuadro_posiciones ADD CONSTRAINT cuadro_posiciones_equipo_unico
 CREATE INDEX cuadro_posiciones_equipo ON cuadro_posiciones (equipo_id);
 `;
 
+/**
+ * Copa olímpica: who plays «A o B» (side 1, match 4) and «X o Y» (side 2, match 5) is entered by
+ * the referee, like the doubles (it was the one of A/B who didn't play the doubles). The
+ * encounters already entered keep that one.
+ */
+const ENCOUNTER_CHOICE = `
+CREATE TABLE alineacion_eleccion (
+  partido_id     uuid NOT NULL REFERENCES partidos ON DELETE CASCADE,
+  lado           smallint NOT NULL CHECK (lado IN (1, 2)),
+  inscripcion_id uuid NOT NULL REFERENCES inscripciones DEFERRABLE INITIALLY DEFERRED,
+  PRIMARY KEY (partido_id, lado)
+);
+CREATE INDEX alineacion_eleccion_inscripcion ON alineacion_eleccion (inscripcion_id);
+
+INSERT INTO alineacion_eleccion (partido_id, lado, inscripcion_id)
+SELECT a.partido_id, a.lado, a.inscripcion_id
+FROM alineaciones a
+JOIN partidos p ON p.id = a.partido_id
+JOIN competencias c ON c.id = p.competencia_id
+JOIN torneos t ON t.id = c.torneo_id
+WHERE t.sistema_equipos = 'olimpico'
+  AND a.posicion IN (1, 2)
+  AND EXISTS (SELECT 1 FROM alineacion_dobles d
+              WHERE d.partido_id = a.partido_id AND d.lado = a.lado)
+  AND NOT EXISTS (SELECT 1 FROM alineacion_dobles d
+                  WHERE d.partido_id = a.partido_id AND d.lado = a.lado
+                    AND d.inscripcion_id = a.inscripcion_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -699,6 +728,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 5, name: 'equipos y encuentros', sql: TEAMS },
   { version: 6, name: 'duración de los encuentros', sql: ENCOUNTER_MINUTES },
   { version: 7, name: 'final directa de equipos', sql: DIRECT_TEAMS },
+  { version: 8, name: 'A o B / X o Y a mano', sql: ENCOUNTER_CHOICE },
 ];
 
 /** What the migrations need from the database. */

@@ -27,6 +27,7 @@ import {
   type Team,
 } from '../src/domain/players.ts';
 import {
+  chosenProblem,
   doublesProblem,
   encounterGames,
   encounterPlayers,
@@ -200,12 +201,16 @@ describe('Equipos: nombres', () => {
 });
 
 describe('Encuentro: quién juega cada partido', () => {
-  const lineup = (doubles: TeamLineup['doubles'] = [null, null]): TeamLineup => ({
+  const lineup = (
+    doubles: TeamLineup['doubles'] = [null, null],
+    chosen: TeamLineup['chosen'] = [null, null],
+  ): TeamLineup => ({
     players: [
       ['a', 'b', 'c'],
       ['x', 'y', 'z'],
     ],
     doubles,
+    chosen,
   });
 
   it('olímpica: A–X, B–Y, dobles, A o B–Z, C–X o Y', () => {
@@ -213,7 +218,7 @@ describe('Encuentro: quién juega cada partido', () => {
       encounterGames('olimpico').map(({ labels }) => labels.join(' vs ')),
       ['A vs X', 'B vs Y', 'C / A o B vs Z / X o Y', 'A o B vs Z', 'C vs X o Y'],
     );
-    // Before the doubles are told, matches 3-5 aren't known on that side.
+    // Until the referee tells the doubles and «A o B» / «X o Y», those aren't known.
     assert.deepEqual(encounterPlayers('olimpico', lineup()), [
       [['a'], ['x']],
       [['b'], ['y']],
@@ -221,14 +226,17 @@ describe('Encuentro: quién juega cada partido', () => {
       [null, ['z']],
       [['c'], null],
     ]);
-    // C plays the doubles with A: B plays match 4; Z with Y: X plays match 5.
+    // The doubles don't decide matches 4 and 5: the referee does (here A played both).
     assert.deepEqual(
       encounterPlayers(
         'olimpico',
-        lineup([
-          ['c', 'a'],
-          ['z', 'y'],
-        ]),
+        lineup(
+          [
+            ['c', 'a'],
+            ['z', 'y'],
+          ],
+          ['a', 'x'],
+        ),
       ),
       [
         [['a'], ['x']],
@@ -237,10 +245,23 @@ describe('Encuentro: quién juega cada partido', () => {
           ['c', 'a'],
           ['z', 'y'],
         ],
-        [['b'], ['z']],
+        [['a'], ['z']],
         [['c'], ['x']],
       ],
     );
+    // Match 4 can be known before the doubles.
+    assert.deepEqual(encounterPlayers('olimpico', lineup([null, null], ['b', null]))[3], [
+      ['b'],
+      ['z'],
+    ]);
+  });
+
+  it('olímpica: «A o B» / «X o Y» es A o B (X o Y) de la alineación', () => {
+    assert.equal(chosenProblem('olimpico', 0, ['a', 'b', 'c'], 'b'), null);
+    assert.equal(chosenProblem('olimpico', 1, ['x', 'y', 'z'], 'x'), null);
+    assert.match(chosenProblem('olimpico', 0, ['a', 'b', 'c'], 'c') ?? '', /A o B/);
+    assert.match(chosenProblem('olimpico', 1, ['x', 'y', 'z'], 'q') ?? '', /X o Y/);
+    assert.match(chosenProblem('corbillon', 0, ['a', 'b'], 'a') ?? '', /solo en la copa olímpica/);
   });
 
   it('olímpica modificada: dobles primero, luego A–X, B–Y, A–Y, B–X', () => {
@@ -274,6 +295,7 @@ describe('Encuentro: quién juega cada partido', () => {
         ['c', 'd'],
         ['x', 'y'],
       ],
+      chosen: [null, null],
     };
     assert.deepEqual(encounterPlayers('corbillon', corbillon)[2], [
       ['c', 'd'],
@@ -320,7 +342,7 @@ describe('Encuentro: resultado', () => {
   it('solo con la alineación no hay resultado todavía', () => {
     const summary = summarizeMatch({
       sets: [],
-      lineup: { players: [['a', 'b', 'c'], null], doubles: [null, null] },
+      lineup: { players: [['a', 'b', 'c'], null], doubles: [null, null], chosen: [null, null] },
     });
     assert.equal(summary.started, false);
     assert.deepEqual(summary.sets, [0, 0]);

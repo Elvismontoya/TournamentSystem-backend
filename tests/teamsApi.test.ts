@@ -63,6 +63,7 @@ interface EncounterData {
   lineup: {
     players: [string[] | null, string[] | null];
     doubles: [string[] | null, string[] | null];
+    chosen: [string | null, string | null];
   };
   games: {
     labels: [string, string];
@@ -417,6 +418,14 @@ describe('Equipos', () => {
     assert.equal((await doubles(0, [a, b])).status, 400);
     assert.equal((await doubles(0, [c, a])).status, 200);
     assert.equal((await doubles(1, [z, y])).status, 200);
+    // «A o B» (match 4) and «X o Y» (match 5): the referee enters them, A or B (X or Y) of the
+    // lineup, even one who played the doubles.
+    const chosen = (side: number, player: string | null) =>
+      request('PUT', `${stage}/encuentros/eleccion`, { ...target, side, player });
+    assert.equal((await set(3, 0, 0, 11)).status, 409);
+    assert.equal((await chosen(0, c)).status, 400);
+    assert.equal((await chosen(0, a)).status, 200);
+    assert.equal((await chosen(1, x)).status, 200);
     // A match with results keeps its players: A and B can't swap now.
     const swap = await lineup(0, [b, a, c]);
     assert.equal(swap.status, 409);
@@ -460,6 +469,7 @@ describe('Equipos', () => {
         [c, a],
         [z, y],
       ],
+      chosen: [a, x],
     });
     const games = stored.encounter.games;
     assert.deepEqual(
@@ -470,8 +480,9 @@ describe('Equipos', () => {
       games.map((game) => game.skipped),
       [false, false, false, true, true],
     );
-    // Match 4 is the one of A and B who didn't play the doubles (B) against Z.
-    assert.deepEqual(games[3]?.players, [[b], [z]]);
+    // Match 4 is the one the referee chose (A) against Z; match 5, C against X.
+    assert.deepEqual(games[3]?.players, [[a], [z]]);
+    assert.deepEqual(games[4]?.players, [[c], [x]]);
     assert.deepEqual(games[2]?.players, [
       [c, a],
       [z, y],

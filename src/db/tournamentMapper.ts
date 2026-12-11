@@ -84,6 +84,7 @@ const TABLES = [
   { name: 'tarjetas', key: ['partido_id', 'lado', 'orden'] },
   { name: 'alineaciones', key: ['partido_id', 'lado', 'posicion'] },
   { name: 'alineacion_dobles', key: ['partido_id', 'lado', 'orden'] },
+  { name: 'alineacion_eleccion', key: ['partido_id', 'lado'] },
   { name: 'juegos', key: ['partido_id', 'numero'] },
   { name: 'juego_sets', key: ['partido_id', 'juego', 'numero'] },
   { name: 'juego_tarjetas', key: ['partido_id', 'juego', 'lado', 'orden'] },
@@ -416,7 +417,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     });
   };
 
-  /** An encounter's lineup: each side's positions and doubles. */
+  /** An encounter's lineup: each side's positions, doubles and (Copa olímpica) A o B / X o Y. */
   const addLineup = (partidoId: string, lineup: TeamLineup | undefined) => {
     lineup?.players.forEach((players, side) => {
       players?.forEach((inscripcion, position) => {
@@ -436,6 +437,14 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
           orden: order + 1,
           inscripcion_id: inscripcion,
         });
+      });
+    });
+    lineup?.chosen.forEach((inscripcion, side) => {
+      if (inscripcion === null) return;
+      put('alineacion_eleccion', {
+        partido_id: partidoId,
+        lado: side + 1,
+        inscripcion_id: inscripcion,
       });
     });
   };
@@ -788,6 +797,7 @@ interface TournamentData {
   tarjetas: { partido_id: string; lado: 1 | 2; tipo: MatchCard; razon: string | null }[];
   alineaciones: { partido_id: string; lado: 1 | 2; posicion: number; inscripcion_id: string }[];
   alineacion_dobles: { partido_id: string; lado: 1 | 2; inscripcion_id: string }[];
+  alineacion_eleccion: { partido_id: string; lado: 1 | 2; inscripcion_id: string }[];
   juegos: GameRow[];
   juego_sets: {
     partido_id: string;
@@ -883,6 +893,7 @@ const TOURNAMENT_DATA = `SELECT
   ${list(`SELECT r.partido_id, r.lado, r.orden, r.tipo, r.razon FROM tarjetas r ${MATCHES_OF}`, 'x.partido_id, x.lado, x.orden')} AS tarjetas,
   ${list(`SELECT r.partido_id, r.lado, r.posicion, r.inscripcion_id FROM alineaciones r ${MATCHES_OF}`, 'x.partido_id, x.lado, x.posicion')} AS alineaciones,
   ${list(`SELECT r.partido_id, r.lado, r.orden, r.inscripcion_id FROM alineacion_dobles r ${MATCHES_OF}`, 'x.partido_id, x.lado, x.orden')} AS alineacion_dobles,
+  ${list(`SELECT r.partido_id, r.lado, r.inscripcion_id FROM alineacion_eleccion r ${MATCHES_OF}`, 'x.partido_id, x.lado')} AS alineacion_eleccion,
   ${list(
     `SELECT r.partido_id, r.numero, r.sets_cargados, r.ausente, r.con_marcador, r.marcador_1,
             r.marcador_2
@@ -1033,6 +1044,7 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
   const cardsOf = groupBy(data.tarjetas, (card) => card.partido_id);
   const lineupOf = groupBy(data.alineaciones, (entry) => entry.partido_id);
   const doublesOf = groupBy(data.alineacion_dobles, (entry) => entry.partido_id);
+  const chosenOf = groupBy(data.alineacion_eleccion, (entry) => entry.partido_id);
   const gamesOf = groupBy(data.juegos, (game) => game.partido_id);
   const gameSetsOf = groupBy(data.juego_sets, (set) => `${set.partido_id}|${String(set.juego)}`);
   const gameCardsOfMatch = groupBy(data.juego_tarjetas, (card) => card.partido_id);
@@ -1054,6 +1066,7 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
     };
     const lineupRows = lineupOf.get(partidoId) ?? [];
     const doublesRows = doublesOf.get(partidoId) ?? [];
+    const chosenRows = chosenOf.get(partidoId) ?? [];
     const pair = (ids: string[] | null): [string, string] | null => {
       const first = ids?.at(0);
       const second = ids?.at(1);
@@ -1062,8 +1075,12 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
     const lineup: TeamLineup = {
       players: [sideOf(lineupRows, 1), sideOf(lineupRows, 2)],
       doubles: [pair(sideOf(doublesRows, 1)), pair(sideOf(doublesRows, 2))],
+      chosen: [sideOf(chosenRows, 1)?.at(0) ?? null, sideOf(chosenRows, 2)?.at(0) ?? null],
     };
-    const given = lineup.players.some(Boolean) || lineup.doubles.some(Boolean);
+    const given =
+      lineup.players.some(Boolean) ||
+      lineup.doubles.some(Boolean) ||
+      lineup.chosen.some((id) => id !== null);
     const games: (GameResult | null)[] = [];
     for (const game of gamesOf.get(partidoId) ?? []) {
       const sets = Array.from({ length: game.sets_cargados }, (): SetScore => [null, null]);

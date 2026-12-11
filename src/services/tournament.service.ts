@@ -68,6 +68,7 @@ import {
 } from '../domain/players.ts';
 import {
   DEFAULT_TEAM_SYSTEM,
+  chosenProblem,
   doublesProblem,
   encounterPlayers,
   isTeamSystem,
@@ -2880,7 +2881,11 @@ function requireNoTeamWalkover(result: MatchResult): void {
   }
 }
 
-const EMPTY_LINEUP: TeamLineup = { players: [null, null], doubles: [null, null] };
+const EMPTY_LINEUP: TeamLineup = {
+  players: [null, null],
+  doubles: [null, null],
+  chosen: [null, null],
+};
 
 /**
  * A new lineup may only change who plays the matches not started yet: a match with results
@@ -2908,8 +2913,8 @@ function requireStartedGamesKept(
 
 /**
  * Sets the lineup one team handed in (its players in positions A, B, C, or X, Y, Z; two in
- * Corbillon), by player id in position order; null takes it out. Its doubles stay if they still
- * fit the new lineup.
+ * Corbillon), by player id in position order; null takes it out. Its doubles (and the one
+ * chosen for «A o B» / «X o Y») stay if they still fit the new lineup.
  */
 export function setEncounterLineup(
   tournamentId: string,
@@ -2937,6 +2942,10 @@ export function setEncounterLineup(
     (doubles && doublesProblem(system, members, playerIds, [...doubles]) !== null)
   ) {
     lineup.doubles[side] = null;
+  }
+  const chosen = lineup.chosen[side];
+  if (playerIds === null || (chosen !== null && !playerIds.slice(0, 2).includes(chosen))) {
+    lineup.chosen[side] = null;
   }
   requireStartedGamesKept(system, result, lineup, encounter.rules);
   storeEncounter(scope, encounter, { ...result, lineup });
@@ -2979,6 +2988,39 @@ export function setEncounterDoubles(
 }
 
 /**
+ * Copa olímpica: sets who plays «A o B» (side 0, match 4) or «X o Y» (side 1, match 5), as the
+ * referee enters it: A or B (X or Y) of the lineup, whether or not they played the doubles;
+ * null takes it out.
+ */
+export function setEncounterChosen(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  side: 0 | 1,
+  playerId: string | null,
+): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  const encounter = requireEncounter(scope, target);
+  const { result } = encounter;
+  requireNoTeamWalkover(result);
+  const system = scope.settings.teamSystem;
+  const team = encounter.teams[side];
+  const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
+  const players = lineup.players[side];
+  if (!players) {
+    throw new HttpError(409, `Primero carga la alineación de ${team.name}.`);
+  }
+  if (playerId !== null) {
+    const problem = chosenProblem(system, side, players, playerId);
+    if (problem) throw new HttpError(400, `${team.name}: ${problem}.`);
+  }
+  lineup.chosen[side] = playerId;
+  requireStartedGamesKept(system, result, lineup, encounter.rules);
+  storeEncounter(scope, encounter, { ...result, lineup });
+  return saveScope(owner, scope);
+}
+
+/**
  * Changes one match of an encounter with `change` (a set, the final score or a walkover, as
  * single matches are entered). Its players must be known, and the encounter must not be
  * decided before it (the matches after a team won 3 aren't played).
@@ -3002,7 +3044,7 @@ function updateEncounterGame(
   if (!home || !away) {
     throw new HttpError(
       409,
-      'Primero carga la alineación (y los dobles) de los dos equipos para este partido.',
+      'Primero carga quién juega este partido en los dos equipos (alineación, dobles o «A o B» / «X o Y»).',
     );
   }
   const games = Array.from(

@@ -392,7 +392,11 @@ function encounterView(
 ): EncounterView | null {
   if (scope.modality !== TEAM_MODALITY) return null;
   const system = scope.settings.teamSystem;
-  const lineup: TeamLineup = result?.lineup ?? { players: [null, null], doubles: [null, null] };
+  const lineup: TeamLineup = result?.lineup ?? {
+    players: [null, null],
+    doubles: [null, null],
+    chosen: [null, null],
+  };
   const players = encounterPlayers(system, lineup);
   const decided = summarizeMatch(result ?? { sets: [], games: [] }, rules);
   let won: [number, number] = [0, 0];
