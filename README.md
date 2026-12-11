@@ -120,6 +120,7 @@ the `GET`), with everything already computed.
 | POST   | `/llaves/sorteo`                                          | —                                              |
 | DELETE | `/llaves/sorteo`                                          | — (only without results)                       |
 | PUT    | `/llaves/posiciones/:position`                            | `{ slot }`                                     |
+| PUT    | `/encuentros/sorteo` (qué equipo es ABC)                  | `{ …match, abc: 0 \| 1 \| null }`              |
 | PUT    | `/encuentros/alineacion`                                  | `{ …match, side, players: [A, B, C] \| null }` |
 | PUT    | `/encuentros/dobles`                                      | `{ …match, side, players: [a, b] \| null }`    |
 | PUT    | `/encuentros/eleccion` (A o B / X o Y)                    | `{ …match, side, player: id \| null }`         |

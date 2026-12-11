@@ -528,8 +528,21 @@ export const setEncounterDoubles: RequestHandler = (request, response) => {
 };
 
 /**
- * Copa olímpica: who plays «A o B» (side 0, match 4) or «X o Y» (side 1, match 5):
- * { …target, side, player: id | null }.
+ * The toss of an encounter: which team (side of the match) is ABC: { …target, abc: 0 | 1 |
+ * null }.
+ */
+export const setEncounterToss: RequestHandler = (request, response) => {
+  const data = body(request);
+  const abc = data.abc;
+  if (abc !== 0 && abc !== 1 && abc !== null) {
+    throw new HttpError(400, '«abc» debe ser 0, 1 o null (el equipo que es ABC).');
+  }
+  response.json(service.setEncounterToss(id(request), category(request), targetOf(data), abc));
+};
+
+/**
+ * Copa olímpica: who plays «A o B» (the ABC team, match 4) or «X o Y» (the XYZ team, match 5)
+ * for one side of the match: { …target, side, player: id | null }.
  */
 export const setEncounterChosen: RequestHandler = (request, response) => {
   const data = body(request);

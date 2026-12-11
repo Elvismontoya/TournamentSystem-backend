@@ -180,7 +180,7 @@ const at = (index: number): GameSide => ({ kind: 'position', index });
 const DOUBLES: GameSide = { kind: 'doubles' };
 const CHOSEN: GameSide = { kind: 'chosen' };
 
-/** The matches of each system, in order: who plays on each side. */
+/** The matches of each system, in order: who plays for the ABC team and for the XYZ team. */
 const GAMES: Record<TeamSystem, [GameSide, GameSide][]> = {
   olimpico: [
     [at(0), at(0)],
@@ -220,11 +220,29 @@ export interface EncounterGame {
   labels: [string, string];
 }
 
-/** The matches of an encounter of the system, in order. */
-export function encounterGames(system: TeamSystem): EncounterGame[] {
-  return GAMES[system].map(([home, away]) => ({
-    doubles: home.kind === 'doubles',
-    labels: [gameSideLabel(system, 0, home), gameSideLabel(system, 1, away)],
+/**
+ * The letters a side of the match plays with (0 = A B C, 1 = X Y Z): the toss tells which
+ * team is ABC (`abc`, a side of the match; the first one until it is told).
+ */
+export function lettersOf(side: 0 | 1, abc: 0 | 1 | null): 0 | 1 {
+  return side === (abc ?? 0) ? 0 : 1;
+}
+
+/** Who a side of the match plays in a match of the system, by its letters. */
+const gameSideOf = (game: [GameSide, GameSide], side: 0 | 1, abc: 0 | 1 | null) =>
+  game[lettersOf(side, abc)];
+
+/**
+ * The matches of an encounter of the system, in order, as each side of the match reads them
+ * (side 0 reads «X», «Z / X o Y»… when the toss made it the XYZ team).
+ */
+export function encounterGames(system: TeamSystem, abc: 0 | 1 | null = 0): EncounterGame[] {
+  return GAMES[system].map((game) => ({
+    doubles: game[0].kind === 'doubles',
+    labels: [
+      gameSideLabel(system, lettersOf(0, abc), gameSideOf(game, 0, abc)),
+      gameSideLabel(system, lettersOf(1, abc), gameSideOf(game, 1, abc)),
+    ],
   }));
 }
 
@@ -255,9 +273,9 @@ export function encounterPlayers(
   system: TeamSystem,
   lineup: TeamLineup,
 ): [string[] | null, string[] | null][] {
-  return GAMES[system].map(([home, away]) => [
-    sidePlayers(lineup, 0, home),
-    sidePlayers(lineup, 1, away),
+  return GAMES[system].map((game) => [
+    sidePlayers(lineup, 0, gameSideOf(game, 0, lineup.abc)),
+    sidePlayers(lineup, 1, gameSideOf(game, 1, lineup.abc)),
   ]);
 }
 
@@ -281,16 +299,17 @@ export function lineupProblem(
 
 /**
  * Why the player the referee chose for «A o B» (match 4) or «X o Y» (match 5) isn't valid, or
- * null when it is: only in the Copa olímpica, and one of the first two of the side's lineup
- * (whether or not they played the doubles: the referee decides).
+ * null when it is: only in the Copa olímpica, and one of the first two of the team's lineup
+ * (whether or not they played the doubles: the referee decides). `letters`: the team's (0 =
+ * ABC, 1 = XYZ).
  */
 export function chosenProblem(
   system: TeamSystem,
-  side: 0 | 1,
+  letters: 0 | 1,
   players: string[],
   playerId: string,
 ): string | null {
-  const [first, second] = POSITION_LETTERS[side];
+  const [first, second] = POSITION_LETTERS[letters];
   if (system !== 'olimpico')
     return `solo en la copa olímpica se elige quién juega ${first} o ${second}`;
   return players.slice(0, 2).includes(playerId)

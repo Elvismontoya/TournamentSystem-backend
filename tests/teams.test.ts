@@ -31,6 +31,7 @@ import {
   doublesProblem,
   encounterGames,
   encounterPlayers,
+  lettersOf,
   lineupProblem,
   teamNames,
   teamProblem,
@@ -205,6 +206,7 @@ describe('Encuentro: quién juega cada partido', () => {
     doubles: TeamLineup['doubles'] = [null, null],
     chosen: TeamLineup['chosen'] = [null, null],
   ): TeamLineup => ({
+    abc: 0,
     players: [
       ['a', 'b', 'c'],
       ['x', 'y', 'z'],
@@ -256,6 +258,39 @@ describe('Encuentro: quién juega cada partido', () => {
     ]);
   });
 
+  it('el sorteo dice qué equipo es ABC: si es el segundo, el primero juega con X, Y, Z', () => {
+    assert.deepEqual(
+      encounterGames('olimpico', 1).map(({ labels }) => labels.join(' vs ')),
+      ['X vs A', 'Y vs B', 'Z / X o Y vs C / A o B', 'Z vs A o B', 'X o Y vs C'],
+    );
+    // The first team of the match (XYZ) handed x, y, z in order; the second (ABC) a, b, c.
+    const swapped: TeamLineup = {
+      abc: 1,
+      players: [
+        ['x', 'y', 'z'],
+        ['a', 'b', 'c'],
+      ],
+      doubles: [
+        ['z', 'y'],
+        ['c', 'a'],
+      ],
+      chosen: ['x', 'b'],
+    };
+    assert.deepEqual(encounterPlayers('olimpico', swapped), [
+      [['x'], ['a']],
+      [['y'], ['b']],
+      [
+        ['z', 'y'],
+        ['c', 'a'],
+      ],
+      [['z'], ['b']],
+      [['x'], ['c']],
+    ]);
+    assert.equal(lettersOf(0, 1), 1);
+    assert.equal(lettersOf(1, 1), 0);
+    assert.equal(lettersOf(1, null), 1);
+  });
+
   it('olímpica: «A o B» / «X o Y» es A o B (X o Y) de la alineación', () => {
     assert.equal(chosenProblem('olimpico', 0, ['a', 'b', 'c'], 'b'), null);
     assert.equal(chosenProblem('olimpico', 1, ['x', 'y', 'z'], 'x'), null);
@@ -287,6 +322,7 @@ describe('Encuentro: quién juega cada partido', () => {
       ],
     );
     const corbillon: TeamLineup = {
+      abc: 0,
       players: [
         ['a', 'b'],
         ['x', 'y'],
@@ -342,7 +378,12 @@ describe('Encuentro: resultado', () => {
   it('solo con la alineación no hay resultado todavía', () => {
     const summary = summarizeMatch({
       sets: [],
-      lineup: { players: [['a', 'b', 'c'], null], doubles: [null, null], chosen: [null, null] },
+      lineup: {
+        abc: 0,
+        players: [['a', 'b', 'c'], null],
+        doubles: [null, null],
+        chosen: [null, null],
+      },
     });
     assert.equal(summary.started, false);
     assert.deepEqual(summary.sets, [0, 0]);

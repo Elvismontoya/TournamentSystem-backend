@@ -720,6 +720,22 @@ WHERE t.sistema_equipos = 'olimpico'
                     AND d.inscripcion_id = a.inscripcion_id);
 `;
 
+/**
+ * The toss on the lineup sheet tells which team of an encounter is ABC (and which XYZ): until
+ * now it was always the first one, so the encounters already entered keep it so.
+ */
+const ENCOUNTER_TOSS = `
+CREATE TABLE encuentro_sorteo (
+  partido_id uuid PRIMARY KEY REFERENCES partidos ON DELETE CASCADE,
+  lado_abc   smallint NOT NULL CHECK (lado_abc IN (1, 2))
+);
+
+INSERT INTO encuentro_sorteo (partido_id, lado_abc)
+SELECT partido_id, 1 FROM alineaciones
+UNION SELECT partido_id, 1 FROM alineacion_dobles
+UNION SELECT partido_id, 1 FROM alineacion_eleccion;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -729,6 +745,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 6, name: 'duración de los encuentros', sql: ENCOUNTER_MINUTES },
   { version: 7, name: 'final directa de equipos', sql: DIRECT_TEAMS },
   { version: 8, name: 'A o B / X o Y a mano', sql: ENCOUNTER_CHOICE },
+  { version: 9, name: 'sorteo ABC / XYZ de los encuentros', sql: ENCOUNTER_TOSS },
 ];
 
 /** What the migrations need from the database. */

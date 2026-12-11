@@ -70,6 +70,7 @@ import {
   DEFAULT_TEAM_SYSTEM,
   chosenProblem,
   doublesProblem,
+  lettersOf,
   encounterPlayers,
   isTeamSystem,
   lineupProblem,
@@ -2882,6 +2883,7 @@ function requireNoTeamWalkover(result: MatchResult): void {
 }
 
 const EMPTY_LINEUP: TeamLineup = {
+  abc: null,
   players: [null, null],
   doubles: [null, null],
   chosen: [null, null],
@@ -2911,6 +2913,55 @@ function requireStartedGamesKept(
   });
 }
 
+/** The toss must be told first: it says which team plays with A, B, C and which with X, Y, Z. */
+function requireToss(lineup: TeamLineup): 0 | 1 {
+  if (lineup.abc === null) {
+    throw new HttpError(
+      409,
+      'Primero indica el sorteo del encuentro: qué equipo es ABC y cuál es XYZ.',
+    );
+  }
+  return lineup.abc;
+}
+
+/**
+ * The toss on the lineup sheet: which team (side of the match) is ABC; the other is XYZ. It
+ * can be corrected while no match of the encounter has results (the lineups entered stay,
+ * in the same order, with the other letters); null takes it out, only with nothing entered.
+ */
+export function setEncounterToss(
+  tournamentId: string,
+  category: string,
+  target: ScheduleTarget,
+  abc: 0 | 1 | null,
+): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  const encounter = requireEncounter(scope, target);
+  const { result, rules } = encounter;
+  requireNoTeamWalkover(result);
+  const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
+  if (lineup.abc === abc) return saveScope(owner, scope);
+  const started = (result.games ?? []).some(
+    (game) => summarizeMatch(game ?? undefined, rules).started,
+  );
+  if (started) {
+    throw new HttpError(
+      409,
+      'El encuentro ya tiene resultados: bórralos antes de cambiar el sorteo.',
+    );
+  }
+  const entered =
+    lineup.players.some(Boolean) ||
+    lineup.doubles.some(Boolean) ||
+    lineup.chosen.some((id) => id !== null);
+  if (abc === null && entered) {
+    throw new HttpError(409, 'Quita primero las alineaciones para borrar el sorteo.');
+  }
+  lineup.abc = abc;
+  storeEncounter(scope, encounter, { ...result, lineup });
+  return saveScope(owner, scope);
+}
+
 /**
  * Sets the lineup one team handed in (its players in positions A, B, C, or X, Y, Z; two in
  * Corbillon), by player id in position order; null takes it out. Its doubles (and the one
@@ -2930,11 +2981,12 @@ export function setEncounterLineup(
   const system = scope.settings.teamSystem;
   const team = encounter.teams[side];
   const members = team.members.map(({ id }) => id);
+  const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
+  requireToss(lineup);
   if (playerIds !== null) {
     const problem = lineupProblem(system, members, playerIds);
     if (problem) throw new HttpError(400, `${team.name}: ${problem}.`);
   }
-  const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
   lineup.players[side] = playerIds;
   const doubles = lineup.doubles[side];
   if (
@@ -2970,6 +3022,7 @@ export function setEncounterDoubles(
   const system = scope.settings.teamSystem;
   const team = encounter.teams[side];
   const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
+  requireToss(lineup);
   const players = lineup.players[side];
   if (!players) {
     throw new HttpError(409, `Primero carga la alineación de ${team.name}.`);
@@ -2988,9 +3041,9 @@ export function setEncounterDoubles(
 }
 
 /**
- * Copa olímpica: sets who plays «A o B» (side 0, match 4) or «X o Y» (side 1, match 5), as the
- * referee enters it: A or B (X or Y) of the lineup, whether or not they played the doubles;
- * null takes it out.
+ * Copa olímpica: sets who plays «A o B» (the ABC team, match 4) or «X o Y» (the XYZ team, match
+ * 5) for one side of the match, as the referee enters it: A or B (X or Y) of the lineup,
+ * whether or not they played the doubles; null takes it out.
  */
 export function setEncounterChosen(
   tournamentId: string,
@@ -3006,12 +3059,13 @@ export function setEncounterChosen(
   const system = scope.settings.teamSystem;
   const team = encounter.teams[side];
   const lineup = structuredClone(result.lineup ?? EMPTY_LINEUP);
+  const abc = requireToss(lineup);
   const players = lineup.players[side];
   if (!players) {
     throw new HttpError(409, `Primero carga la alineación de ${team.name}.`);
   }
   if (playerId !== null) {
-    const problem = chosenProblem(system, side, players, playerId);
+    const problem = chosenProblem(system, lettersOf(side, abc), players, playerId);
     if (problem) throw new HttpError(400, `${team.name}: ${problem}.`);
   }
   lineup.chosen[side] = playerId;

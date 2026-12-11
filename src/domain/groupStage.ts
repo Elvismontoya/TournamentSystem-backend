@@ -41,16 +41,21 @@ export interface GameResult {
 }
 
 /**
- * Who plays an encounter between two teams, as their captains hand it in: the players (ids)
- * at A, B, C (side 0) and X, Y, Z (side 1), in that order (A, B / X, Y in the Corbillon
- * system); null = not handed in yet. The doubles of each side are told later (when they play),
- * and so is, in the Copa olímpica, who plays «A o B» (match 4) and «X o Y» (match 5): the
- * referee enters them by hand.
+ * Who plays an encounter between two teams. First the toss on the lineup sheet tells which
+ * team is ABC and which XYZ (`abc`: the side of the match that is ABC; null = not told yet).
+ * Then each captain hands in its players (ids, by side of the match) at A, B, C or X, Y, Z, in
+ * that order (A, B / X, Y in the Corbillon system); null = not handed in yet. The doubles of
+ * each side are told later (when they play), and so is, in the Copa olímpica, who plays «A o
+ * B» (match 4) and «X o Y» (match 5): the referee enters them by hand.
  */
 export interface TeamLineup {
+  abc: 0 | 1 | null;
   players: [string[] | null, string[] | null];
   doubles: [[string, string] | null, [string, string] | null];
-  /** Copa olímpica: A or B (side 0, match 4) and X or Y (side 1, match 5); null = not told. */
+  /**
+   * Copa olímpica, by side of the match: the ABC team's «A o B» (match 4) and the XYZ team's
+   * «X o Y» (match 5); null = not told.
+   */
   chosen: [string | null, string | null];
 }
 

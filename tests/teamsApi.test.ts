@@ -61,6 +61,7 @@ interface SummaryData {
 interface EncounterData {
   system: string;
   lineup: {
+    abc: 0 | 1 | null;
     players: [string[] | null, string[] | null];
     doubles: [string[] | null, string[] | null];
     chosen: [string | null, string | null];
@@ -389,6 +390,13 @@ describe('Equipos', () => {
     assert.ok(a && b && c && x && y && z);
     const lineup = (side: number, players: string[] | null) =>
       request('PUT', `${stage}/encuentros/alineacion`, { ...target, side, players });
+    // First the toss: which team is ABC (here the first one).
+    const toss = (abc: unknown) => request('PUT', `${stage}/encuentros/sorteo`, { ...target, abc });
+    const noToss = await lineup(0, [a, b, c]);
+    assert.equal(noToss.status, 409);
+    assert.match(String(noToss.data.error), /sorteo/);
+    assert.equal((await toss(2)).status, 400);
+    assert.equal((await toss(0)).status, 200);
     assert.equal((await lineup(0, [a, b])).status, 400);
     assert.equal((await lineup(0, [a, b, x])).status, 400);
     assert.equal((await lineup(0, [a, b, c])).status, 200);
@@ -426,6 +434,10 @@ describe('Equipos', () => {
     assert.equal((await chosen(0, c)).status, 400);
     assert.equal((await chosen(0, a)).status, 200);
     assert.equal((await chosen(1, x)).status, 200);
+    // With results, neither the toss nor who played them change.
+    const retoss = await toss(1);
+    assert.equal(retoss.status, 409);
+    assert.match(String(retoss.data.error), /cambiar el sorteo/);
     // A match with results keeps its players: A and B can't swap now.
     const swap = await lineup(0, [b, a, c]);
     assert.equal(swap.status, 409);
@@ -461,6 +473,7 @@ describe('Equipos', () => {
     assert.deepEqual(stored.summary.sets, [3, 0]);
     assert.equal(stored.summary.winner, 0);
     assert.deepEqual(stored.encounter.lineup, {
+      abc: 0,
       players: [
         [a, b, c],
         [x, y, z],
@@ -517,8 +530,18 @@ describe('Equipos', () => {
     const home = semifinal.entrants[0].player;
     const away = semifinal.entrants[1].player;
     assert.ok(home && away);
-    // The lineup of a knockout encounter, by the same routes.
+    // The lineup of a knockout encounter, by the same routes. The toss made the second team
+    // ABC: the first one plays with X, Y, Z.
     const target = { phase: 'knockout', round: 0, matchIndex: 0 };
+    const toss = await request('PUT', `${stage}/encuentros/sorteo`, { ...target, abc: 1 });
+    assert.equal(toss.status, 200);
+    const tossed = (toss.data as unknown as ViewData).categories.find(
+      (entry) => entry.name === key,
+    );
+    assert.deepEqual(
+      tossed?.knockout?.rounds[0]?.[0]?.encounter?.games.map((game) => game.labels.join(' – ')),
+      ['X – A', 'Y – B', 'Z / X o Y – C / A o B', 'Z – A o B', 'X o Y – C'],
+    );
     const lineup = await request('PUT', `${stage}/encuentros/alineacion`, {
       ...target,
       side: 0,

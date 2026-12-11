@@ -393,6 +393,7 @@ function encounterView(
   if (scope.modality !== TEAM_MODALITY) return null;
   const system = scope.settings.teamSystem;
   const lineup: TeamLineup = result?.lineup ?? {
+    abc: null,
     players: [null, null],
     doubles: [null, null],
     chosen: [null, null],
@@ -403,7 +404,7 @@ function encounterView(
   return {
     system,
     lineup,
-    games: encounterGames(system).map((game, index): EncounterGameView => {
+    games: encounterGames(system, lineup.abc).map((game, index): EncounterGameView => {
       const entered = result?.games?.[index] ?? undefined;
       const summary = summarizeMatch(entered, rules);
       // Matches after a team reached 3 wins aren't played.
