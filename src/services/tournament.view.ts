@@ -59,8 +59,9 @@ import {
   allScopes,
   competitionsOf,
   gameCardKey,
+  directEntrants,
   groupEntrants,
-  isDirectKnockout,
+  playsDirect,
   scheduleKey,
   scopeOf,
   teamRankedOf,
@@ -268,10 +269,16 @@ export interface CategoryView {
   /** Teams of this competition (Equipos only). */
   teams: Team[];
   /**
-   * Pairs formed after the bracket was drawn: they aren't in it (until it is drawn again, or
-   * one is put on a bye by hand). Empty before the draw and in Individual.
+   * Straight to the bracket, without groups: doubles always; Equipos with 1 or 2 teams (the
+   * final directly) or whose bracket was drawn that way.
    */
-  withoutBracket: Pair[];
+  direct: boolean;
+  /**
+   * Pairs (or teams) formed after the bracket without groups was drawn: they aren't in it
+   * (until it is drawn again, or one is put on a bye by hand). Empty before the draw and with
+   * groups.
+   */
+  withoutBracket: Participant[];
   /**
    * Seeds, in seed order: top of the ranking, one per group (Individual); in doubles, the
    * best pairs by the sum of their rankings (a quarter of the bracket, at least 2).
@@ -439,7 +446,7 @@ export function slotPlayerOf(tournament: CategoryScope): SlotPlayer {
  * placed in it); null before it is drawn.
  */
 export function knockoutRoundsOf(tournament: CategoryScope): PlayedKnockout | null {
-  const { knockout, groups, knockoutResults, settings, pairs } = tournament;
+  const { knockout, groups, knockoutResults, settings, pairs, teams } = tournament;
   if (!knockout) return null;
   if (!groups && knockout.slots.some((slot) => slot.kind === 'qualifier')) return null;
   return playKnockout(
@@ -448,7 +455,8 @@ export function knockoutRoundsOf(tournament: CategoryScope): PlayedKnockout | nu
     knockoutResults,
     knockoutRulesOf(tournament),
     settings.thirdPlaceMatch,
-    (id) => pairs.find((pair) => pair.id === id) ?? null,
+    // Without groups: a pair, or (the final of 1-2 teams) a team.
+    (id) => pairs.find((pair) => pair.id === id) ?? teams.find((team) => team.id === id) ?? null,
   );
 }
 
@@ -662,19 +670,23 @@ function seedsOf(tournament: CategoryScope): Participant[] {
   return groups.flatMap((group) => group.players.slice(0, 1));
 }
 
-/** Pairs of the competition in its bracket (all of them before the draw). */
-function pairsInBracket(scope: CategoryScope): Pair[] {
+/** Pairs (or teams) of a competition without groups in its bracket (all before the draw). */
+function entrantsInBracket(scope: CategoryScope): Participant[] {
   const { knockout } = scope;
-  if (!knockout) return scope.pairs;
+  const entrants = directEntrants(scope);
+  if (!knockout) return entrants;
   const ids = new Set(knockout.slots.flatMap((slot) => (slot.kind === 'entry' ? [slot.id] : [])));
-  return scope.pairs.filter((pair) => ids.has(pair.id));
+  return entrants.filter((entrant) => ids.has(entrant.id));
 }
 
-/** Seeds of a bracket without groups: the best pairs in it by ranking, if seeding is on. */
-function directSeeds(scope: CategoryScope): Pair[] {
+/** Seeds of a bracket without groups: the best pairs (teams) in it by ranking, if seeding is on. */
+function directSeeds(scope: CategoryScope): Participant[] {
   if (!scope.settings.seeded) return [];
-  const pairs = pairsInBracket(scope);
-  return sortByRanking(pairs).slice(0, seedCountFor(pairs.length));
+  const entrants = entrantsInBracket(scope);
+  return sortByRanking(entrants, teamRankedOf(scope.settings)).slice(
+    0,
+    seedCountFor(entrants.length),
+  );
 }
 
 function categoryView(
@@ -684,14 +696,16 @@ function categoryView(
 ): CategoryView {
   const knockout = isSingleGroup(scope) ? null : knockoutOf(scope, plan);
   const singleGroup = isSingleGroup(scope);
-  const direct = isDirectKnockout(competition);
-  // Doubles with a single pair (and no bracket): nobody to play, that pair is the champion.
+  const direct = playsDirect(scope);
+  const entrants = direct ? directEntrants(scope) : [];
+  // Doubles with a single pair, or Equipos with a single team (and no bracket): nobody to play,
+  // it is the champion.
   const alone =
-    direct && !scope.knockout && scope.pairs.length === 1 ? (scope.pairs.at(0) ?? null) : null;
+    direct && !scope.knockout && entrants.length === 1 ? (entrants.at(0) ?? null) : null;
   const ranking: RankingEntry[] | null = alone
     ? [{ position: 1, player: alone, reached: 'Campeón' }]
     : rankingOf(scope);
-  const inBracket = new Set(pairsInBracket(scope));
+  const inBracket = new Set(direct ? entrantsInBracket(scope) : []);
   return {
     name: competition.key,
     modality: competition.modality,
@@ -700,7 +714,8 @@ function categoryView(
     registered: scope.players.length + scope.pairs.length + scope.teams.length,
     pairs: scope.pairs,
     teams: scope.teams,
-    withoutBracket: scope.pairs.filter((pair) => !inBracket.has(pair)),
+    direct,
+    withoutBracket: entrants.filter((entrant) => !inBracket.has(entrant)),
     seedIds: (direct ? directSeeds(scope) : seedsOf(scope)).map((seed) => seed.id),
     groupStage: groupStageOf(scope, plan),
     knockout,

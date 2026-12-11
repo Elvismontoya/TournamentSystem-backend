@@ -9,7 +9,9 @@ import { HttpError } from '../httpError.ts';
 import {
   competitionsOf,
   DEFAULT_PROGRAM_MINUTES,
+  directEntrants,
   isDirectKnockout,
+  playsDirect,
   scopeOf,
   type Program,
   type ProgramDay,
@@ -250,12 +252,19 @@ export function saveProgram(
   const drawn = new Map(
     competitionsOf(tournament.settings).map((competition): [string, Drawn | string] => {
       const { key } = competition;
-      const { groups, knockout, pairs } = scopeOf(tournament, key);
-      // Doubles have no groups: their rounds go in once there are 2 pairs (the bracket they
-      // make, or the one drawn).
-      if (isDirectKnockout(competition)) {
-        if (!knockout && pairs.length < 2) return [key, 'aún no tiene 2 parejas'];
-        return [key, { groupMatches: [], bracket: knockout?.size ?? bracketSize(pairs.length) }];
+      const scope = scopeOf(tournament, key);
+      const { groups, knockout } = scope;
+      // Doubles (and Equipos with 1 or 2 teams: the final) have no groups: their rounds go in
+      // once there are 2 pairs or teams (the bracket they make, or the one drawn).
+      if (playsDirect(scope)) {
+        const entrants = directEntrants(scope).length;
+        if (!knockout && entrants < 2) {
+          return [
+            key,
+            isDirectKnockout(competition) ? 'aún no tiene 2 parejas' : 'aún no tiene 2 equipos',
+          ];
+        }
+        return [key, { groupMatches: [], bracket: knockout?.size ?? bracketSize(entrants) }];
       }
       if (!groups || groups.length === 0) return [key, 'aún no tiene grupos sorteados'];
       return [

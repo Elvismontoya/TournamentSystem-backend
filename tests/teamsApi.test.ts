@@ -522,4 +522,81 @@ describe('Equipos', () => {
       ids(home).slice(0, 3),
     );
   });
+
+  it('con 1 equipo es el campeón; con 2 se juega la final directamente, sin grupos', async () => {
+    const women = { ...settings, name: 'Copa femenina', divisions: ['Femenino'] };
+    assert.equal((await request('POST', '', women)).status, 201);
+    const cup = '/copa-femenina';
+    const womenKey = 'Equipos · Sub 15 · Femenino';
+    const womenStage = `${cup}/categorias/${encodeURIComponent(womenKey)}`;
+    const header = ['NOMBRE', 'LIGA', 'GENERO', 'TEAM', 'IND', 'CATEG', 'RANKING'];
+    const rowsOf = (league: string, prefix: string, ranking: number) =>
+      [1, 2, 3].map((n) => [
+        `${prefix}${String(n)}`,
+        league,
+        'F',
+        '101',
+        '',
+        'Sub 15',
+        String(ranking - n),
+      ]);
+    const womenOf = (data: unknown) => {
+      const found = (data as ViewData).categories.find((entry) => entry.name === womenKey);
+      assert.ok(found);
+      return found as CategoryData & { direct: boolean; champion: TeamData | null };
+    };
+
+    // One team: nobody to play, it is the champion.
+    const one = await request('POST', `${cup}/participantes/importar`, {
+      rows: [header, ...rowsOf('ANTIOQUIA', 'W', 900)],
+    });
+    assert.equal(one.status, 201);
+    const alone = womenOf((one.data as { view: unknown }).view);
+    assert.equal(alone.direct, true);
+    assert.equal(alone.champion?.name, 'ANTIOQUIA');
+    assert.equal(alone.finished, true);
+    assert.equal((await request('POST', `${womenStage}/llaves/sorteo`)).status, 409);
+
+    // Two teams: no groups, the final directly.
+    const two = await request('POST', `${cup}/participantes/importar`, {
+      rows: [header, ...rowsOf('CALDAS', 'K', 800)],
+    });
+    assert.equal(two.status, 201);
+    const pending = womenOf((two.data as { view: unknown }).view);
+    assert.equal(pending.direct, true);
+    assert.equal(pending.champion, null);
+    const groups = await request('POST', `${womenStage}/grupos/sorteo`, { groupSize: 3 });
+    assert.equal(groups.status, 409);
+    assert.match(String(groups.data.error), /final directamente/);
+
+    const drawn = await request('POST', `${womenStage}/llaves/sorteo`);
+    assert.equal(drawn.status, 200);
+    // Read back from the database: the final between the two teams, an encounter.
+    const read = await request('GET', cup);
+    const bracket = womenOf(read.data).knockout;
+    assert.ok(bracket);
+    assert.equal(bracket.rounds.length, 1);
+    const match = bracket.rounds.at(0)?.at(0);
+    assert.ok(match?.encounter);
+    assert.deepEqual(match.entrants.map((entrant) => entrant.player?.name).toSorted(), [
+      'ANTIOQUIA',
+      'CALDAS',
+    ]);
+    // A team in the final can't be dissolved.
+    const teams = (read.data as unknown as ViewData).teams;
+    const antioquia = teams.find((team) => team.name === 'ANTIOQUIA');
+    assert.ok(antioquia);
+    const dissolve = await request('DELETE', `${cup}/equipos/${antioquia.id}`);
+    assert.equal(dissolve.status, 409);
+    assert.match(String(dissolve.data.error), /la final/);
+
+    // The second team doesn't show up: the first is the champion.
+    const walkover = await request('PUT', `${womenStage}/llaves/rondas/0/partidos/0/wo`, {
+      absent: 1,
+    });
+    assert.equal(walkover.status, 200);
+    const over = womenOf(walkover.data);
+    assert.equal(over.champion?.name, match.entrants[0].player?.name);
+    assert.equal(over.finished, true);
+  });
 });

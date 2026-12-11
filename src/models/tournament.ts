@@ -321,6 +321,32 @@ export function isDirectKnockout(competition: Pick<Competition, 'modality'>): bo
   return competition.modality === 'Dobles' || competition.modality === 'Dobles mixtos';
 }
 
+/** Equipos: with this many teams at most there are no groups, the final is played directly. */
+export const DIRECT_TEAMS = 2;
+
+/**
+ * A competition played straight in the bracket, without groups: the pairs' always; Equipos
+ * with 1 or 2 teams and no groups drawn (the final directly; a lone team is the champion), or
+ * whose bracket was drawn that way (a team added later waits outside it).
+ */
+export function playsDirect(
+  scope: Pick<CategoryScope, 'modality' | 'teams' | 'groups' | 'knockout'>,
+): boolean {
+  if (isDirectKnockout(scope)) return true;
+  if (scope.modality !== TEAM_MODALITY || scope.groups !== null) return false;
+  return (
+    scope.teams.length <= DIRECT_TEAMS ||
+    (scope.knockout?.slots.some((slot) => slot.kind === 'entry') ?? false)
+  );
+}
+
+/** Who goes straight into a bracket without groups: the teams in Equipos, else the pairs. */
+export function directEntrants(
+  scope: Pick<CategoryScope, 'modality' | 'pairs' | 'teams'>,
+): Participant[] {
+  return scope.modality === TEAM_MODALITY ? scope.teams : scope.pairs;
+}
+
 /** A competition of teams: each match is an encounter. */
 export function isTeamCompetition(competition: Pick<Competition, 'modality'>): boolean {
   return competition.modality === TEAM_MODALITY;

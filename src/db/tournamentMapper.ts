@@ -41,7 +41,6 @@ import {
   competitionKey,
   competitionsOf,
   gameCardKey,
-  isDirectKnockout,
   isTeamCompetition,
   nameTeams,
   PLAYED_MODALITIES,
@@ -564,8 +563,11 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     });
 
     const { knockout } = stage;
-    // Individual's bracket comes from the groups; doubles have no groups.
-    if (!knockout || (groups.length === 0 && !isDirectKnockout(competition))) continue;
+    // Individual's bracket comes from the groups; doubles (and Equipos with 1 or 2 teams)
+    // have none: their positions hold the pairs (teams) themselves.
+    if (!knockout) continue;
+    if (groups.length === 0 && knockout.slots.some((slot) => slot.kind === 'qualifier')) continue;
+    const entry = isTeamCompetition(competition) ? 'equipo' : 'pareja';
     put('cuadros', {
       competencia_id: competition.id,
       tamano: knockout.size,
@@ -576,10 +578,11 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
       put('cuadro_posiciones', {
         competencia_id: competition.id,
         posicion: index + 1,
-        tipo: slot.kind === 'entry' ? 'pareja' : slot.kind === 'bye' ? 'bye' : 'clasificado',
+        tipo: slot.kind === 'entry' ? entry : slot.kind === 'bye' ? 'bye' : 'clasificado',
         grupo_id: qualifier ? (groupIds[qualifier.groupIndex] ?? null) : null,
         puesto: qualifier ? qualifier.place : null,
-        pareja_id: slot.kind === 'entry' ? slot.id : null,
+        pareja_id: slot.kind === 'entry' && entry === 'pareja' ? slot.id : null,
+        equipo_id: slot.kind === 'entry' && entry === 'equipo' ? slot.id : null,
       });
     });
     const scope = scopeOf(tournament, competition.key);
@@ -757,10 +760,11 @@ interface TournamentData {
   cuadros: { competencia_id: string; tamano: number; avisos: string[] }[];
   cuadro_posiciones: {
     competencia_id: string;
-    tipo: 'clasificado' | 'bye' | 'pareja';
+    tipo: 'clasificado' | 'bye' | 'pareja' | 'equipo';
     grupo_id: string | null;
     puesto: 1 | 2 | null;
     pareja_id: string | null;
+    equipo_id: string | null;
   }[];
   partidos: {
     id: string;
@@ -867,7 +871,7 @@ const TOURNAMENT_DATA = `SELECT
   ${list(`SELECT id, competencia_id, numero, nombre, orden_desempate FROM grupos WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.numero')} AS grupos,
   ${list(`SELECT grupo_id, posicion, inscripcion_id, equipo_id FROM grupo_integrantes WHERE ${OF_COMPETITIONS}`, 'x.grupo_id, x.posicion')} AS grupo_integrantes,
   ${list(`SELECT competencia_id, tamano, avisos FROM cuadros WHERE ${OF_COMPETITIONS}`, 'x.competencia_id')} AS cuadros,
-  ${list(`SELECT competencia_id, posicion, tipo, grupo_id, puesto, pareja_id FROM cuadro_posiciones WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.posicion')} AS cuadro_posiciones,
+  ${list(`SELECT competencia_id, posicion, tipo, grupo_id, puesto, pareja_id, equipo_id FROM cuadro_posiciones WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.posicion')} AS cuadro_posiciones,
   ${list(
     `SELECT id, competencia_id, fase, grupo_id, ronda, posicion, numero, con_resultado, sets_cargados,
             ausente, con_marcador, marcador_1, marcador_2, horario_manual, fecha::text AS fecha,
@@ -1103,6 +1107,9 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
       ? {
           size: bracket.tamano,
           slots: (slotsOf.get(competition.id) ?? []).map((slot): BracketSlot => {
+            if (slot.tipo === 'equipo' && slot.equipo_id !== null) {
+              return { kind: 'entry', id: slot.equipo_id };
+            }
             if (slot.tipo === 'pareja' && slot.pareja_id !== null) {
               return { kind: 'entry', id: slot.pareja_id };
             }

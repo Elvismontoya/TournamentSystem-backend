@@ -664,6 +664,33 @@ ALTER TABLE torneos ADD COLUMN minutos_encuentro smallint NOT NULL DEFAULT 90
   CHECK (minutos_encuentro BETWEEN 5 AND 480);
 `;
 
+/**
+ * Equipos with 1 or 2 teams play the final directly, without groups: a position of the
+ * bracket can hold a team (as the pairs' brackets hold pairs).
+ */
+const DIRECT_TEAMS = `
+ALTER TABLE cuadro_posiciones DROP CONSTRAINT cuadro_posiciones_tipo_check;
+CREATE TYPE tipo_posicion_v3 AS ENUM ('clasificado', 'bye', 'pareja', 'equipo');
+ALTER TABLE cuadro_posiciones
+  ALTER COLUMN tipo TYPE tipo_posicion_v3 USING tipo::text::tipo_posicion_v3;
+DROP TYPE tipo_posicion;
+ALTER TYPE tipo_posicion_v3 RENAME TO tipo_posicion;
+ALTER TABLE cuadro_posiciones ADD COLUMN equipo_id uuid
+  REFERENCES equipos DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE cuadro_posiciones ADD CONSTRAINT cuadro_posiciones_tipo_check CHECK (
+     (tipo = 'bye' AND grupo_id IS NULL AND puesto IS NULL AND pareja_id IS NULL
+        AND equipo_id IS NULL)
+  OR (tipo = 'clasificado' AND grupo_id IS NOT NULL AND puesto IS NOT NULL
+        AND pareja_id IS NULL AND equipo_id IS NULL)
+  OR (tipo = 'pareja' AND pareja_id IS NOT NULL AND grupo_id IS NULL AND puesto IS NULL
+        AND equipo_id IS NULL)
+  OR (tipo = 'equipo' AND equipo_id IS NOT NULL AND grupo_id IS NULL AND puesto IS NULL
+        AND pareja_id IS NULL));
+ALTER TABLE cuadro_posiciones ADD CONSTRAINT cuadro_posiciones_equipo_unico
+  UNIQUE (competencia_id, equipo_id) DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX cuadro_posiciones_equipo ON cuadro_posiciones (equipo_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -671,6 +698,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 4, name: 'dobles y mixtos disponibles', sql: DOUBLES_AVAILABLE },
   { version: 5, name: 'equipos y encuentros', sql: TEAMS },
   { version: 6, name: 'duración de los encuentros', sql: ENCOUNTER_MINUTES },
+  { version: 7, name: 'final directa de equipos', sql: DIRECT_TEAMS },
 ];
 
 /** What the migrations need from the database. */

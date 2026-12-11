@@ -90,12 +90,15 @@ import {
   competitionsOf,
   competitionsOfPlayer,
   DEFAULT_PROGRAM_MINUTES,
+  DIRECT_TEAMS,
+  directEntrants,
   DIVISIONS,
   gameCardKey,
   groupEntrants,
   INDIVIDUAL,
   isDirectKnockout,
   nameTeams,
+  playsDirect,
   teamDivisions,
   teamRankedOf,
   type Competition,
@@ -1024,7 +1027,7 @@ export function removePlayer(tournamentId: string, playerId: string): Tournament
   if (team && drawnTeam !== null) {
     throw new HttpError(
       409,
-      `${player.name} juega en el equipo ${team.name} y ese equipo ya está en los grupos de ${drawnTeam}: cámbialo por otro jugador en el equipo antes de eliminarlo.`,
+      `${player.name} juega en el equipo ${team.name} y ese equipo ya está en ${drawnTeam.where} de ${drawnTeam.key}: cámbialo por otro jugador en el equipo antes de eliminarlo.`,
     );
   }
   if (team) {
@@ -1862,11 +1865,24 @@ function teamOf(tournament: Tournament, player: Player): Team | undefined {
   return tournament.teams.find((team) => team.members.includes(player));
 }
 
-/** The competition whose groups already have the team (it was drawn), or null. */
-function drawnTeamCompetitionOf(tournament: Tournament, team: Team): string | null {
+/**
+ * Where the team was already drawn: the competition and "los grupos" (or "la final", when 1
+ * or 2 teams play it directly); null if it wasn't.
+ */
+function drawnTeamCompetitionOf(
+  tournament: Tournament,
+  team: Team,
+): { key: string; where: string } | null {
   const competition = competitionOfTeam(tournament.settings, team);
-  const groups = competition ? tournament.stages[competition.key]?.groups : null;
-  return competition && groups && locatePlayer<Participant>(groups, team) ? competition.key : null;
+  const stage = competition ? tournament.stages[competition.key] : undefined;
+  if (!competition || !stage) return null;
+  if (stage.groups && locatePlayer<Participant>(stage.groups, team)) {
+    return { key: competition.key, where: 'los grupos' };
+  }
+  const inBracket = stage.knockout?.slots.some(
+    (slot) => slot.kind === 'entry' && slot.id === team.id,
+  );
+  return inBracket ? { key: competition.key, where: 'la final' } : null;
 }
 
 /**
@@ -1913,10 +1929,10 @@ function checkedTeam(
     );
   }
   const drawn = team ? drawnTeamCompetitionOf(tournament, team) : null;
-  if (drawn !== null && drawn !== competition.key) {
+  if (drawn !== null && drawn.key !== competition.key) {
     throw new HttpError(
       409,
-      `El equipo ya está en los grupos de ${drawn}: con ese cambio jugaría ${competition.key}.`,
+      `El equipo ya está en ${drawn.where} de ${drawn.key}: con ese cambio jugaría ${competition.key}.`,
     );
   }
   return category;
@@ -1978,7 +1994,9 @@ export function removeTeam(tournamentId: string, teamId: string): TournamentView
   if (drawn !== null) {
     throw new HttpError(
       409,
-      `El equipo ${team.name} ya está en los grupos de ${drawn}: sácalo del grupo (o vuelve a sortear) antes de disolverlo.`,
+      drawn.where === 'la final'
+        ? `El equipo ${team.name} ya está en la final de ${drawn.key}: borra el sorteo de la llave antes de disolverlo.`
+        : `El equipo ${team.name} ya está en los grupos de ${drawn.key}: sácalo del grupo (o vuelve a sortear) antes de disolverlo.`,
     );
   }
   tournament.teams = tournament.teams.filter((candidate) => candidate !== team);
@@ -2040,7 +2058,7 @@ export function drawTournamentGroups(
     throw new HttpError(
       409,
       competition.modality === TEAM_MODALITY
-        ? `Se necesitan al menos ${String(MIN_GROUP_SIZE)} equipos.`
+        ? `Con ${String(players.length)} ${players.length === 1 ? 'equipo' : 'equipos'} no hay grupos: se juega la final directamente (en Llaves). Los grupos necesitan al menos ${String(MIN_GROUP_SIZE)} equipos.`
         : `Se necesitan al menos ${String(MIN_GROUP_SIZE)} jugadores en individual.`,
     );
   }
@@ -2396,16 +2414,30 @@ function resetKnockout(scope: CategoryScope, knockout: KnockoutDraw | null): voi
 }
 
 export function drawTournamentKnockout(tournamentId: string, category: string): TournamentView {
-  const { tournament: owner, scope: tournament, competition } = loadScope(tournamentId, category);
-  if (isDirectKnockout(competition)) {
+  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  if (playsDirect(tournament)) {
     // Doubles: the pairs go straight into the bracket (seeded by the sum of their rankings).
+    // Equipos with 1 or 2 teams: the final directly.
     requireKnockoutNotStarted(tournament);
-    if (tournament.pairs.length < 2) {
-      throw new HttpError(409, 'Se necesitan al menos 2 parejas para sortear la llave.');
+    const entrants = directEntrants(tournament);
+    const teams = tournament.modality === TEAM_MODALITY;
+    if (entrants.length < 2) {
+      throw new HttpError(
+        409,
+        teams
+          ? 'Se necesitan 2 equipos para la final (con uno solo, ese es el campeón).'
+          : 'Se necesitan al menos 2 parejas para sortear la llave.',
+      );
+    }
+    if (teams && entrants.length > DIRECT_TEAMS) {
+      throw new HttpError(
+        409,
+        `Ya hay ${String(entrants.length)} equipos: borra la final y sortea los grupos.`,
+      );
     }
     resetKnockout(
       tournament,
-      drawDirectKnockout(tournament.pairs, Math.random, tournament.settings.seeded),
+      drawDirectKnockout(entrants, Math.random, tournament.settings.seeded),
     );
     return saveScope(owner, tournament);
   }
@@ -2455,8 +2487,12 @@ function moveDirectSlot(
   position: number,
   slot: BracketSlot,
 ): KnockoutDraw {
+  const teams = scope.modality === TEAM_MODALITY;
   if (slot.kind === 'qualifier') {
-    throw new HttpError(400, 'Esta llave no tiene grupos: mueve parejas o byes.');
+    throw new HttpError(
+      400,
+      `Esta llave no tiene grupos: mueve ${teams ? 'equipos' : 'parejas'} o byes.`,
+    );
   }
   if (scope.settings.seeded && isFixedSeedPosition(knockout.size, position)) {
     throw new HttpError(409, 'Las siembras 1 y 2 (arriba y abajo del cuadro) no se pueden mover.');
@@ -2467,8 +2503,11 @@ function moveDirectSlot(
     }
     return moveSlot(knockout, position, slot);
   }
-  if (!scope.pairs.some((pair) => pair.id === slot.id)) {
-    throw new HttpError(400, 'Esa pareja no juega esta competencia.');
+  if (!directEntrants(scope).some((entrant) => entrant.id === slot.id)) {
+    throw new HttpError(
+      400,
+      teams ? 'Ese equipo no juega esta competencia.' : 'Esa pareja no juega esta competencia.',
+    );
   }
   const from = knockout.slots.findIndex((candidate) => slotKey(candidate) === slotKey(slot));
   if (scope.settings.seeded && from !== -1 && isFixedSeedPosition(knockout.size, from + 1)) {
@@ -2479,7 +2518,9 @@ function moveDirectSlot(
   if (knockout.slots[position - 1]?.kind !== 'bye') {
     throw new HttpError(
       409,
-      'Esa pareja no está en la llave: ubícala en una posición con bye (o vuelve a sortear).',
+      teams
+        ? 'Ese equipo no está en la llave: ubícalo en una posición con bye (o vuelve a sortear).'
+        : 'Esa pareja no está en la llave: ubícala en una posición con bye (o vuelve a sortear).',
     );
   }
   const slots = knockout.slots.map((candidate, index) =>
@@ -2494,9 +2535,9 @@ export function moveKnockoutSlot(
   position: number,
   slot: BracketSlot,
 ): TournamentView {
-  const { tournament: owner, scope: tournament, competition } = loadScope(tournamentId, category);
+  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
   const { knockout } = tournament;
-  if (isDirectKnockout(competition)) {
+  if (playsDirect(tournament)) {
     if (!knockout) throw new HttpError(409, 'Primero sortea la llave.');
     requireKnockoutNotStarted(tournament);
     if (!Number.isInteger(position) || position < 1 || position > knockout.size) {
