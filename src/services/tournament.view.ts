@@ -860,6 +860,28 @@ export function tournamentView(tournament: Tournament): TournamentView {
   };
 }
 
+/**
+ * What «Mi perfil» adds up of a tournament: its matches played (groups and knockout) and
+ * whether it is over (something drawn, and every competition with players has its result).
+ * Stored on every save (db/tournamentMapper.ts), so the account's summary is one query.
+ */
+export function tournamentSummary(tournament: Tournament): { played: number; finished: boolean } {
+  const plan = programPlan(tournament.program);
+  const categories = competitionsOf(tournament.settings).map((competition) =>
+    categoryView(scopeOf(tournament, competition.key), competition, plan),
+  );
+  return {
+    played: categories.reduce(
+      (sum, competition) =>
+        sum + (competition.groupStage?.played ?? 0) + (competition.knockout?.played ?? 0),
+      0,
+    ),
+    finished:
+      categories.some((competition) => competition.groupStage) &&
+      categories.every((competition) => competition.finished || competition.registered === 0),
+  };
+}
+
 /** `teamRanked`: how many of a team's best rankings make its seeding (Equipos). */
 export function drawPreview(
   players: Participant[],

@@ -3,6 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { inTransaction } from '../src/db/context.ts';
+import type { Database } from '../src/db/database.ts';
+import { findTournament, preloadTournament } from '../src/repositories/tournament.repository.ts';
+import { tournamentView } from '../src/services/tournament.view.ts';
 import { startTestApp } from './testApp.ts';
 
 type Json = Record<string, unknown> & {
@@ -18,6 +22,8 @@ let base = '';
 let api = '';
 /** "Bearer …" of the owner's session, sent with every request of these tests. */
 let auth = '';
+/** The app's database, to compare with what is read straight from it. */
+let db: Database;
 let close: () => Promise<void> = () => Promise.resolve();
 
 async function logIn(account: { email: string; password: string }): Promise<string> {
@@ -35,6 +41,7 @@ before(async () => {
   process.env.ACCOUNTS = JSON.stringify([OWNER, OTHER]);
   const app = await startTestApp();
   api = app.api;
+  db = app.db;
   base = `${api}/torneos/open-nacional-2026`;
   close = async () => {
     await app.stop();
@@ -1473,6 +1480,36 @@ describe('Seguridad del servidor', () => {
     assert.equal(response.headers.get('x-powered-by'), null);
   });
 
+  it('CORS: el frontend puede usar todos los métodos de la API; otro origen, ninguno', async () => {
+    const preflight = (origin: string) =>
+      fetch(`${api}/cuenta`, {
+        method: 'OPTIONS',
+        headers: { Origin: origin, 'Access-Control-Request-Method': 'PATCH' },
+      });
+    // CORS_ORIGINS isn't set in the tests: the frontend in development.
+    const allowed = await preflight('http://localhost:5173');
+    assert.equal(allowed.status, 204);
+    assert.equal(allowed.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+    const methods = allowed.headers.get('access-control-allow-methods')?.split(',') ?? [];
+    for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+      assert.ok(methods.includes(method), method);
+    }
+    const other = await preflight('https://otro-sitio.test');
+    assert.equal(other.headers.get('access-control-allow-origin'), null);
+  });
+
+  it('comprime las respuestas grandes con lo que acepte el navegador', async () => {
+    const encoding = async (accepted: string, url = base) =>
+      (
+        await fetch(url, { headers: { Authorization: auth, 'Accept-Encoding': accepted } })
+      ).headers.get('content-encoding');
+    assert.equal(await encoding('br, gzip'), 'br');
+    assert.equal(await encoding('gzip'), 'gzip');
+    assert.equal(await encoding('identity'), null);
+    // Small answers (under 1 KB) go as they are.
+    assert.equal(await encoding('br, gzip', `${api}/health`), null);
+  });
+
   it('fuera de la importación, un cuerpo de más de 1 MB se rechaza con 413', async () => {
     const response = await fetch(`${base}/participantes`, {
       method: 'POST',
@@ -1480,6 +1517,47 @@ describe('Seguridad del servidor', () => {
       body: JSON.stringify({ name: 'x'.repeat(1_200_000) }),
     });
     assert.equal(response.status, 413);
+  });
+});
+
+describe('Mi perfil', () => {
+  it('el resumen da lo mismo que sumar la vista de cada torneo', async () => {
+    const mine = (await (
+      await fetch(`${api}/torneos`, { headers: { Authorization: auth } })
+    ).json()) as { id: string }[];
+    // Every tournament the tests above made: single groups, doubles, brackets, rounds…
+    assert.ok(mine.length > 3);
+    const views = await inTransaction(db, async () => {
+      const found = [];
+      for (const { id } of mine) {
+        await preloadTournament(id, false);
+        const tournament = findTournament(id);
+        assert.ok(tournament);
+        found.push(tournamentView(tournament));
+      }
+      return found;
+    });
+    const competitions = views.flatMap((view) => view.categories);
+    const expected = {
+      tournaments: views.length,
+      finished: views.filter(
+        (view) =>
+          view.categories.some((c) => c.groupStage) &&
+          view.categories.every((c) => c.finished || c.registered === 0),
+      ).length,
+      players: views.reduce((sum, view) => sum + view.players.length, 0),
+      matches: competitions.reduce(
+        (sum, c) => sum + (c.groupStage?.played ?? 0) + (c.knockout?.played ?? 0),
+        0,
+      ),
+    };
+    assert.ok(expected.matches > 0);
+
+    const response = await fetch(`${api}/cuenta`, { headers: { Authorization: auth } });
+    const { summary } = (await response.json()) as { summary: Record<string, number> };
+    const { sessions, ...totals } = summary;
+    assert.ok(sessions >= 1);
+    assert.deepEqual(totals, expected);
   });
 });
 

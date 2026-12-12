@@ -9,10 +9,9 @@ import {
   deleteSessionsOf,
   tokenHash,
 } from '../repositories/session.repository.ts';
-import { tournamentsOf } from '../repositories/tournament.repository.ts';
+import { tournamentTotals } from '../repositories/tournament.repository.ts';
 import { hashPassword, passwordMatches, saveUser } from '../repositories/user.repository.ts';
 import { checkedName, checkedPassword } from './account.service.ts';
-import { tournamentView } from './tournament.view.ts';
 
 export interface ProfileSummary {
   /** Tournaments the account created. */
@@ -32,28 +31,14 @@ export interface Profile {
   summary: ProfileSummary;
 }
 
+/**
+ * The account and its summary: added up from what each tournament stores on every save (see
+ * tournamentSummary in tournament.view.ts), without reading any tournament whole.
+ */
 export async function profile(user: User): Promise<Profile> {
-  const tournaments = (await tournamentsOf(user.id)).map(tournamentView);
-  const competitions = tournaments.flatMap((tournament) => tournament.categories);
   return {
     user: publicUser(user),
-    summary: {
-      tournaments: tournaments.length,
-      finished: tournaments.filter(
-        (tournament) =>
-          tournament.categories.some((competition) => competition.groupStage) &&
-          tournament.categories.every(
-            (competition) => competition.finished || competition.registered === 0,
-          ),
-      ).length,
-      players: tournaments.reduce((sum, tournament) => sum + tournament.players.length, 0),
-      matches: competitions.reduce(
-        (sum, competition) =>
-          sum + (competition.groupStage?.played ?? 0) + (competition.knockout?.played ?? 0),
-        0,
-      ),
-      sessions: await countSessionsOf(user.id),
-    },
+    summary: { ...(await tournamentTotals(user.id)), sessions: await countSessionsOf(user.id) },
   };
 }
 

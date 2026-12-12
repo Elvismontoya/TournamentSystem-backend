@@ -7,7 +7,8 @@
 // its natural key stays (the 2nd group of «Sub 13 · Femenino», its 3rd match…): `ids`.
 //
 // What is derived is stored as a copy, recomputed here on every save: the sides, state and
-// winner of each match and its Match ID. The truth is the draw and the results.
+// winner of each match and its Match ID, and the tournament's summary (matches played, over or
+// not) that «Mi perfil» adds up. The truth is the draw and the results.
 
 import { randomUUID } from 'node:crypto';
 import {
@@ -58,7 +59,7 @@ import {
   type ProgramItem,
   type Tournament,
 } from '../models/tournament.ts';
-import { knockoutRoundsOf } from '../services/tournament.view.ts';
+import { knockoutRoundsOf, tournamentSummary } from '../services/tournament.view.ts';
 import * as catalog from './catalog.ts';
 import type { Sql } from './database.ts';
 
@@ -130,6 +131,18 @@ export interface LoadedTournament {
   ids: Map<string, string>;
   /** Its rows as read or last saved: what a save compares with. */
   snapshot: Snapshot;
+}
+
+/** The summary columns of torneos (NULL while not worked out yet). */
+interface SummaryColumns {
+  partidos_jugados: number | null;
+  terminado: boolean | null;
+}
+
+/** The summary of the tournament as it is now (tournament.view.ts rules). */
+function summaryColumns(tournament: Tournament): SummaryColumns {
+  const { played, finished } = tournamentSummary(tournament);
+  return { partidos_jugados: played, terminado: finished };
 }
 
 function emptyRows(): Rows {
@@ -209,8 +222,11 @@ function matchRecord(
   };
 }
 
-/** The tournament as rows of every table (and what each match has entered). */
-function rowsOf(loaded: LoadedTournament): Snapshot {
+/**
+ * The tournament as rows of every table (and what each match has entered). The summary columns
+ * are given: as read when the snapshot is taken, worked out again when saving.
+ */
+function rowsOf(loaded: LoadedTournament, summary: SummaryColumns): Snapshot {
   const { tournament, ids } = loaded;
   const torneoId = loaded.id;
   const rows = emptyRows();
@@ -264,6 +280,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
     minutos_encuentro: tournament.program.minutes.encounter,
     ramas: settings.divisions,
     sistema_equipos: settings.teamSystem,
+    ...summary,
   });
   const modalityId = (name: string) =>
     catalog.requireId(catalog.findModality(name), 'una modalidad', name);
@@ -732,6 +749,8 @@ interface TournamentRow {
   minutos_encuentro: number;
   ramas: Division[];
   sistema_equipos: TeamSystem;
+  partidos_jugados: number | null;
+  terminado: boolean | null;
 }
 
 /** A match of an encounter as stored. */
@@ -877,7 +896,8 @@ const TOURNAMENT_DATA = `SELECT
            fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin, lugar, mesas,
            tamano_grupo, clasificados_por_grupo, sembrado, puntuacion, sets_grupo, sets_llaves,
            puntos_set, margen_set, puntos_victoria, puntos_derrota, puntos_wo, tercer_puesto,
-           minutos_partido, minutos_grupo, minutos_encuentro, ramas, sistema_equipos
+           minutos_partido, minutos_grupo, minutos_encuentro, ramas, sistema_equipos,
+           partidos_jugados, terminado
     FROM torneos WHERE id = $1) x) AS torneo,
   ${list('SELECT modalidad_id, orden FROM torneo_modalidades WHERE torneo_id = $1', 'x.orden')} AS modalidades,
   ${list('SELECT id, modalidad_id, categoria_id, rama, orden, codigo FROM competencias WHERE torneo_id = $1', 'x.orden')} AS competencias,
@@ -1323,8 +1343,31 @@ export async function loadTournamentById(sql: Sql, id: string): Promise<LoadedTo
     ids,
     snapshot: { rows: emptyRows(), matches: new Map() },
   };
-  loaded.snapshot = rowsOf(loaded);
+  // The summary as stored: a save writes it again only if it changed (or was missing).
+  const { partidos_jugados, terminado } = data.torneo;
+  loaded.snapshot = rowsOf(loaded, { partidos_jugados, terminado });
   return loaded;
+}
+
+/**
+ * Works out the summary of the tournaments that don't have it yet (saved before it existed),
+ * once, on start. Returns how many.
+ */
+export async function fillMissingSummaries(sql: Sql): Promise<number> {
+  const missing = await sql.query<{ id: string }>(
+    'SELECT id FROM torneos WHERE partidos_jugados IS NULL OR terminado IS NULL',
+  );
+  for (const { id } of missing) {
+    const loaded = await loadTournamentById(sql, id);
+    if (!loaded) continue;
+    const { partidos_jugados, terminado } = summaryColumns(loaded.tournament);
+    await sql.query('UPDATE torneos SET partidos_jugados = $2, terminado = $3 WHERE id = $1', [
+      id,
+      partidos_jugados,
+      terminado,
+    ]);
+  }
+  return missing.length;
 }
 
 /**
@@ -1425,7 +1468,7 @@ export async function saveTournamentRows(
   userId: string | null,
 ): Promise<void> {
   const before = loaded.snapshot;
-  const after = rowsOf(loaded);
+  const after = rowsOf(loaded, summaryColumns(loaded.tournament));
   await writeRows(sql, before.rows, after.rows);
 
   const event = (

@@ -1,4 +1,5 @@
 // Express app: middleware, routes and error handling (no listen, so it can be tested).
+import compression from 'compression';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import { unitOfWork } from './db/context.ts';
 import type { Database } from './db/database.ts';
@@ -16,7 +17,7 @@ function cors(allowed: string[]): RequestHandler {
     if (origin && allowed.includes(origin)) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Vary', 'Origin');
-      response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+      response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
     if (request.method === 'OPTIONS') {
@@ -87,6 +88,10 @@ export function createApp(db: Database) {
 
   app.use(securityHeaders);
   app.use(cors(origins));
+  // Answers over 1 KB go compressed (brotli or gzip, as the browser accepts): a whole
+  // tournament's view, sent back after every change, weighs ~20 times less.
+  const compress: RequestHandler = compression();
+  app.use(compress);
   const importBody: RequestHandler = express.json({ limit: IMPORT_BODY_LIMIT });
   const body: RequestHandler = express.json({ limit: BODY_LIMIT });
   app.use((request, response, next) => {

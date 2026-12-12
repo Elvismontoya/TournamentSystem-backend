@@ -257,6 +257,69 @@ describe('Datos guardados en PostgreSQL', () => {
     ]);
   });
 
+  it('cada torneo guarda su resumen (Mi perfil); el que no lo tiene se calcula al arrancar', async () => {
+    /** As «Mi perfil» used to add it up: from the tournament's whole view. */
+    const fromView = (slug: string) =>
+      inTransaction(db, async () => {
+        await preloadTournament(slug, false);
+        const found = findTournament(slug);
+        assert.ok(found);
+        const { categories } = tournamentView(found);
+        return {
+          partidos_jugados: categories.reduce(
+            (sum, c) => sum + (c.groupStage?.played ?? 0) + (c.knockout?.played ?? 0),
+            0,
+          ),
+          terminado:
+            categories.some((c) => c.groupStage) &&
+            categories.every((c) => c.finished || c.registered === 0),
+        };
+      });
+    const stored = () =>
+      rows<{ slug: string; partidos_jugados: number | null; terminado: boolean | null }>(
+        'SELECT slug, partidos_jugados, terminado FROM torneos ORDER BY creado',
+      );
+
+    const saved = await stored();
+    assert.deepEqual(
+      saved.map((row) => row.slug),
+      ['open-nacional-2026', 'copa-guardada'],
+    );
+    for (const row of saved) {
+      const { slug, ...summary } = row;
+      assert.deepEqual(summary, await fromView(slug), slug);
+    }
+    // 24 group matches and the 1st knockout match were played (the test above).
+    assert.equal(saved[0]?.partidos_jugados, 24);
+
+    // A result entered: the summary is saved with it.
+    const token = await logIn();
+    const knockoutSet = (set: number) => `${STAGE}/llaves/rondas/0/partidos/0/sets/${String(set)}`;
+    for (const set of [0, 1, 2]) {
+      await call('PUT', knockoutSet(set), token, { side: 0, value: 11 });
+      await call('PUT', knockoutSet(set), token, { side: 1, value: 3 });
+    }
+    assert.equal((await stored())[0]?.partidos_jugados, 25);
+
+    // Saved before the summary existed: worked out on start.
+    await rows('UPDATE torneos SET partidos_jugados = NULL, terminado = NULL');
+    await restart();
+    const filled = await stored();
+    assert.deepEqual(
+      filled.map(({ slug, partidos_jugados, terminado }) => [slug, partidos_jugados, terminado]),
+      [
+        ['open-nacional-2026', 25, false],
+        ['copa-guardada', 0, false],
+      ],
+    );
+    const shown = await call('GET', '/cuenta', token);
+    assert.deepEqual(
+      { ...(shown.data.summary as Json), sessions: undefined },
+      { tournaments: 2, finished: 0, players: 16, matches: 25, sessions: undefined },
+    );
+    await call('DELETE', '/sesion', token);
+  });
+
   it('una delegación escrita distinto es la misma, con un solo código', async () => {
     const token = await logIn();
     const added = await call('POST', `${EXAMPLE}/participantes`, token, {
@@ -417,7 +480,7 @@ describe('Esquema y mantenimiento', () => {
         [men, group, luis, juan],
       );
 
-      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
       // Migrations 6 and 10: an existing tournament's encounters last the default 2 hours.
       const [lengths] = await query<{ minutos_encuentro: number }>(
         'SELECT minutos_encuentro FROM torneos WHERE id = $1',

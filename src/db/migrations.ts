@@ -774,6 +774,17 @@ ALTER TABLE grupo_integrantes
     UNIQUE (competencia_id, ronda, equipo_id) DEFERRABLE INITIALLY DEFERRED;
 `;
 
+/**
+ * «Mi perfil»: each tournament keeps how many matches it has played and whether it is over,
+ * written on every save with the rules of the tournament's own view, so the account's summary
+ * is one query instead of every tournament read whole. NULL until worked out (on start).
+ */
+const TOURNAMENT_SUMMARY = `
+ALTER TABLE torneos
+  ADD COLUMN partidos_jugados integer CHECK (partidos_jugados >= 0),
+  ADD COLUMN terminado boolean;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -790,6 +801,7 @@ export const MIGRATIONS: Migration[] = [
     sql: ENCOUNTER_BY_ENCOUNTER,
   },
   { version: 11, name: 'grupos sucesivos', sql: GROUP_ROUNDS },
+  { version: 12, name: 'resumen de cada torneo', sql: TOURNAMENT_SUMMARY },
 ];
 
 /** What the migrations need from the database. */

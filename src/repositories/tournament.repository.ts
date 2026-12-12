@@ -4,11 +4,7 @@
 // the same request gives the same object.
 
 import { currentWork, sql } from '../db/context.ts';
-import {
-  loadTournamentById,
-  loadTournamentRows,
-  newLoadedTournament,
-} from '../db/tournamentMapper.ts';
+import { loadTournamentRows, newLoadedTournament } from '../db/tournamentMapper.ts';
 import type { Tournament } from '../models/tournament.ts';
 
 /**
@@ -93,19 +89,29 @@ export async function countTournaments(ownerId: string): Promise<number> {
   return rows.at(0)?.count ?? 0;
 }
 
-/** Every tournament of an organizer, read whole (only to read: Mi perfil). */
-export async function tournamentsOf(ownerId: string): Promise<Tournament[]> {
-  const { sql: query } = currentWork();
-  const found = await query.query<{ id: string }>(
-    'SELECT id FROM torneos WHERE organizador_id = $1 ORDER BY creado, id',
+/** What «Mi perfil» shows of an organizer's tournaments, added up. */
+export interface TournamentTotals {
+  tournaments: number;
+  /** Over (torneos.terminado, stored on every save). */
+  finished: number;
+  /** Players registered in them. */
+  players: number;
+  /** Matches played in them (torneos.partidos_jugados, stored on every save). */
+  matches: number;
+}
+
+/** An organizer's tournaments added up, in one query (none is read whole). */
+export async function tournamentTotals(ownerId: string): Promise<TournamentTotals> {
+  const rows = await sql().query<TournamentTotals>(
+    `SELECT count(*)::int AS tournaments,
+            count(*) FILTER (WHERE t.terminado)::int AS finished,
+            coalesce(sum(t.partidos_jugados), 0)::int AS matches,
+            (SELECT count(*) FROM inscripciones i JOIN torneos o ON o.id = i.torneo_id
+             WHERE o.organizador_id = $1)::int AS players
+     FROM torneos t WHERE t.organizador_id = $1`,
     [ownerId],
   );
-  const tournaments: Tournament[] = [];
-  for (const { id } of found) {
-    const loaded = await loadTournamentById(query, id);
-    if (loaded) tournaments.push(loaded.tournament);
-  }
-  return tournaments;
+  return rows.at(0) ?? { tournaments: 0, finished: 0, players: 0, matches: 0 };
 }
 
 /** Whether there is any tournament at all (the example one is made only in an empty base). */

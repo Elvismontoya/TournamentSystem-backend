@@ -16,6 +16,7 @@ import { loadCatalogs } from './catalog.ts';
 import { inTransaction } from './context.ts';
 import { pgDatabase, type Database } from './database.ts';
 import { migrate, type MigrationClient } from './migrations.ts';
+import { fillMissingSummaries } from './tournamentMapper.ts';
 
 /** Key of the lock two backends starting at once take turns on, to migrate one at a time. */
 const MIGRATION_LOCK = 'tournament-system:migrations';
@@ -106,6 +107,9 @@ function exampleTournament(ownerId: string): Tournament {
  */
 export async function prepareData(db: Database): Promise<void> {
   await db.transaction(loadCatalogs);
+  // Tournaments saved before they stored their summary (Mi perfil): worked out once.
+  const summed = await db.transaction(fillMissingSummaries);
+  if (summed > 0) console.log(`Resumen calculado para ${String(summed)} torneos.`);
   await inTransaction(db, async () => {
     const owner = await seedAccounts();
     if (process.env.NODE_ENV !== 'production' && !(await anyTournament())) {
