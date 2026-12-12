@@ -7,6 +7,11 @@ import type { Participant } from './players.ts';
 export interface RankingEntry {
   /** Shared by players eliminated in the same round (e.g. every quarterfinal loser is 5th). */
   position: number;
+  /**
+   * Last place of a shared span («5.º-10.º»: position 5, until 10), when the format shows it
+   * (successive group rounds); missing otherwise.
+   */
+  until?: number;
   /** A player, or a pair in doubles. */
   player: Participant;
   /** Where they finished: "Campeón", "Subcampeón", "Cuartos de final"… */
