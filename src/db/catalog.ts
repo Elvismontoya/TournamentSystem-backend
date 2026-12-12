@@ -30,14 +30,13 @@ export async function loadCatalogs(sql: Sql): Promise<void> {
     sql.query<CatalogEntry & { sportId?: number }>(
       `SELECT id, nombre AS name, ${extra} disponible AS available FROM ${table} ORDER BY id`,
     );
-  const [sports, formats, modalities, categories] = await Promise.all([
-    entries('deportes'),
-    entries('formatos'),
-    entries('modalidades'),
-    sql.query<CategoryEntry>(
-      'SELECT id, nombre AS name, deporte_id AS "sportId", true AS available FROM categorias ORDER BY deporte_id, orden',
-    ),
-  ]);
+  // One after another: a transaction is a single connection, which runs one query at a time.
+  const sports = await entries('deportes');
+  const formats = await entries('formatos');
+  const modalities = await entries('modalidades');
+  const categories = await sql.query<CategoryEntry>(
+    'SELECT id, nombre AS name, deporte_id AS "sportId", true AS available FROM categorias ORDER BY deporte_id, orden',
+  );
   catalogs = { sports, formats, modalities, categories };
 }
 
