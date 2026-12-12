@@ -27,10 +27,25 @@ function cors(allowed: string[]): RequestHandler {
   };
 }
 
-/** Largest JSON body accepted. */
-const BODY_LIMIT = '5mb';
-const TOO_LARGE =
-  'Los datos enviados son demasiado grandes (máximo 5 MB). Si es una lista, impórtala en partes.';
+/**
+ * Largest JSON body accepted: an imported list of players (up to a 2 MB spreadsheet, which
+ * can weigh more as JSON) gets 5 MB; anything else, 1 MB (a whole program grid fits).
+ */
+const IMPORT_BODY_LIMIT = '5mb';
+const BODY_LIMIT = '1mb';
+const IMPORT_PATH = /\/participantes\/importar\/?$/;
+const TOO_LARGE = 'Los datos enviados son demasiado grandes. Si es una lista, impórtala en partes.';
+
+/**
+ * Basic protections for an API answering JSON: browsers don't guess another content type
+ * (nosniff), nobody frames its answers, and its URLs aren't sent along as referrer.
+ */
+const securityHeaders: RequestHandler = (_request, response, next) => {
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('X-Frame-Options', 'DENY');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+};
 const DATABASE_DOWN = 'La base de datos no responde.';
 /** How long the health check waits for the database. */
 const HEALTH_TIMEOUT_MS = 5000;
@@ -58,6 +73,8 @@ async function checkDatabase(db: Database): Promise<void> {
 /** The app on a database (already migrated and prepared: db/setup.ts). */
 export function createApp(db: Database) {
   const app = express();
+  // Doesn't announce what the server runs on.
+  app.disable('x-powered-by');
   const origins = (process.env.CORS_ORIGINS ?? 'http://localhost:5173')
     .split(',')
     .map((origin) => origin.trim())
@@ -68,9 +85,14 @@ export function createApp(db: Database) {
   const proxies = Number(process.env.TRUST_PROXY ?? 0);
   if (Number.isInteger(proxies) && proxies > 0) app.set('trust proxy', proxies);
 
+  app.use(securityHeaders);
   app.use(cors(origins));
-  // An imported list (up to a 2 MB spreadsheet) goes as JSON: it can weigh more than the file.
-  app.use(express.json({ limit: BODY_LIMIT }));
+  const importBody: RequestHandler = express.json({ limit: IMPORT_BODY_LIMIT });
+  const body: RequestHandler = express.json({ limit: BODY_LIMIT });
+  app.use((request, response, next) => {
+    const parse = IMPORT_PATH.test(request.path) ? importBody : body;
+    parse(request, response, next);
+  });
 
   // For the host: ok only if the database answers too (so it restarts or warns when it doesn't).
   app.get('/api/health', (_request, response) => {

@@ -1,6 +1,7 @@
 // Who is asking. `authenticate` reads the session (if any) for every request; `requireAuth`
 // lets through only logged-in organizers, and `requireOwner` only the owner of the tournament
-// in the URL. Seeing or changing a tournament needs both.
+// in the URL. Seeing or changing a tournament needs both. Someone else's tournament answers
+// as if it didn't exist (404): the answer doesn't tell which tournaments there are.
 
 import type { RequestHandler, Response } from 'express';
 import { currentWork } from '../db/context.ts';
@@ -56,9 +57,6 @@ export const requireAuth: RequestHandler = (_request, response, next) => {
 export const requireOwner: RequestHandler = (request, response, next) => {
   const user = currentUser(response);
   const tournament = findTournament(String(request.params.tournamentId));
-  if (!tournament) throw new HttpError(404, 'Torneo no encontrado.');
-  if (tournament.ownerId !== user.id) {
-    throw new HttpError(403, 'Este torneo es de otro organizador: solo quien lo creó puede verlo.');
-  }
+  if (tournament?.ownerId !== user.id) throw new HttpError(404, 'Torneo no encontrado.');
   next();
 };

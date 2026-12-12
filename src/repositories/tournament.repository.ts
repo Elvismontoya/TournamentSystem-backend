@@ -84,6 +84,15 @@ export async function listTournaments(ownerId: string): Promise<TournamentListin
   );
 }
 
+/** How many tournaments an organizer has (the cap on new ones). */
+export async function countTournaments(ownerId: string): Promise<number> {
+  const rows = await sql().query<{ count: number }>(
+    'SELECT count(*)::int AS count FROM torneos WHERE organizador_id = $1',
+    [ownerId],
+  );
+  return rows.at(0)?.count ?? 0;
+}
+
 /** Every tournament of an organizer, read whole (only to read: Mi perfil). */
 export async function tournamentsOf(ownerId: string): Promise<Tournament[]> {
   const { sql: query } = currentWork();

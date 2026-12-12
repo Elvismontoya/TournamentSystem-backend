@@ -1,23 +1,44 @@
 // Accounts, in the usuarios table. They come from the sign-up form, or are the fixed ones
-// (data/accounts.ts), created or updated on start (same email).
+// (data/accounts.ts), created on start when missing (same email).
 
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 import { accountSeeds } from '../data/accounts.ts';
 import { sql } from '../db/context.ts';
 import type { User } from '../models/user.ts';
 
+// scrypt runs on libuv's thread pool (asynchronous): working out a hash doesn't stop the server
+// from answering other requests meanwhile.
+const derive = promisify(scrypt) as (
+  password: string,
+  salt: string,
+  length: number,
+) => Promise<Buffer>;
+
 /** "salt:hash" of a password (scrypt). */
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString('hex');
-  return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
+  return `${salt}:${(await derive(password, salt, 64)).toString('hex')}`;
 }
 
 /** Whether `password` is the one saved as "salt:hash" (in constant time). */
-export function passwordMatches(password: string, saved: string): boolean {
+export async function passwordMatches(password: string, saved: string): Promise<boolean> {
   const [salt = '', hash = ''] = saved.split(':');
   const expected = Buffer.from(hash, 'hex');
-  const given = scryptSync(password, salt, expected.length);
-  return given.length === expected.length && timingSafeEqual(given, expected);
+  if (expected.length === 0) return false;
+  const given = await derive(password, salt, expected.length);
+  return timingSafeEqual(given, expected);
+}
+
+/**
+ * A hash no password matches, worked out once: checking a password against it takes as long
+ * as against a real one, so logging in with an unknown email doesn't answer any faster (which
+ * would tell which emails have an account).
+ */
+let decoy: Promise<string> | undefined;
+export function decoyHash(): Promise<string> {
+  decoy ??= hashPassword(randomBytes(32).toString('hex'));
+  return decoy;
 }
 
 const COLUMNS =
@@ -53,9 +74,11 @@ export async function saveUser(user: User): Promise<void> {
 }
 
 /**
- * Creates the fixed accounts (ACCOUNTS) that don't exist yet, by email, and updates the ones
- * whose name or password changed there. A fixed account's email is the organizer's own: it
- * doesn't need confirming. Returns the first one (the example tournament's owner).
+ * Creates the fixed accounts (ACCOUNTS) that don't exist yet, by email. One that already exists
+ * is left as it is: its organizer may have changed its name or password since (Mi perfil, or a
+ * new password by email), and a restart must not bring the old one back. A fixed account's
+ * email is the organizer's own: it doesn't need confirming. Returns the first one (the example
+ * tournament's owner).
  */
 export async function seedAccounts(): Promise<User> {
   const seeded: User[] = [];
@@ -66,19 +89,17 @@ export async function seedAccounts(): Promise<User> {
         await createUser({
           name: name.trim(),
           email: email.trim().toLowerCase(),
-          passwordHash: hashPassword(password),
+          passwordHash: await hashPassword(password),
           verified: true,
         }),
       );
       continue;
     }
-    if (
-      existing.name !== name.trim() ||
-      !existing.verified ||
-      !passwordMatches(password, existing.passwordHash)
-    ) {
+    // Signed up from the form but never confirmed: it isn't anyone's yet (whoever signed it up
+    // may not own the email), so it takes the settings' name and password, confirmed.
+    if (!existing.verified) {
       existing.name = name.trim();
-      existing.passwordHash = hashPassword(password);
+      existing.passwordHash = await hashPassword(password);
       existing.verified = true;
       await saveUser(existing);
     }

@@ -74,14 +74,14 @@ export async function changePassword(
   current: string,
   password: string,
 ): Promise<{ closed: number }> {
-  if (!passwordMatches(current, user.passwordHash)) {
+  if (!(await passwordMatches(current, user.passwordHash))) {
     throw new HttpError(400, 'La contraseña actual no es correcta.');
   }
   const checked = checkedPassword(password);
-  if (passwordMatches(checked, user.passwordHash)) {
+  if (await passwordMatches(checked, user.passwordHash)) {
     throw new HttpError(400, 'La contraseña nueva debe ser distinta de la actual.');
   }
-  user.passwordHash = hashPassword(checked);
+  user.passwordHash = await hashPassword(checked);
   await saveUser(user);
   return { closed: await deleteSessionsOf(user.id, tokenHash(token)) };
 }

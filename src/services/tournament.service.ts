@@ -130,6 +130,7 @@ import {
 } from '../models/tournament.ts';
 import * as catalog from '../db/catalog.ts';
 import {
+  countTournaments,
   deleteTournament as removeTournament,
   findTournament,
   listTournaments as findAllTournaments,
@@ -693,6 +694,12 @@ export async function createTournament(
   input: SettingsUpdate,
   ownerId: string,
 ): Promise<TournamentView> {
+  if ((await countTournaments(ownerId)) >= MAX_TOURNAMENTS) {
+    throw new HttpError(
+      400,
+      `Puedes tener hasta ${String(MAX_TOURNAMENTS)} torneos: borra alguno que ya no uses para crear otro.`,
+    );
+  }
   const draft: Tournament = {
     id: '',
     name: '',
@@ -861,7 +868,20 @@ function divisionProblem(
 }
 
 /** Registers players: there is no limit of places ("cupos"). */
+/**
+ * Caps that keep one account from filling the database: tournaments per organizer and
+ * participants per tournament (far above a big national open).
+ */
+export const MAX_TOURNAMENTS = 200;
+export const MAX_PLAYERS = 3000;
+
 function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
+  if (tournament.players.length + entries.length > MAX_PLAYERS) {
+    throw new HttpError(
+      400,
+      `Un torneo admite hasta ${String(MAX_PLAYERS)} participantes: ya tiene ${String(tournament.players.length)}.`,
+    );
+  }
   const assigned: number[] = [];
   const added: Player[] = [];
   for (const entry of entries) {

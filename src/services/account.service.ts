@@ -1,7 +1,9 @@
 // Accounts made by the organizers themselves: sign up, confirm the email with a link (then the
 // account can log in), and choose a new password with a link when it is forgotten. The links
 // are one-time and expire; answers about an email never reveal whether it has an account,
-// except signing up with one already confirmed.
+// except signing up with one already confirmed. The emails carry no text typed by whoever asked
+// for them (not even the account's name): anyone can sign up someone else's email, and the
+// email must not carry their message.
 
 import { randomBytes } from 'node:crypto';
 import { afterCommit, keepChanges } from '../db/context.ts';
@@ -98,8 +100,8 @@ async function verificationMail(user: User): Promise<Mail> {
     user.email,
     'Confirma tu correo · Tournament System',
     [
-      `Hola, ${user.name}:`,
-      'Confirma tu correo para empezar a crear y organizar tus torneos.',
+      'Hola:',
+      'Confirma tu correo para empezar a crear y organizar tus torneos en Tournament System.',
       `El enlace vence en ${String(LINK_HOURS.verify)} horas.`,
     ],
     'Confirmar mi correo',
@@ -120,29 +122,27 @@ function sendLater(mail: Mail): void {
 }
 
 /**
- * Creates an account and sends the link to confirm its email. An email whose account isn't
- * confirmed yet is signed up again (new name, password and link): only its owner can confirm.
+ * Creates an account and sends the link to confirm its email. An email already signed up but
+ * not confirmed only gets a new link: its name and password stay as they were. Changing them
+ * would let someone else sign up the same email with their own password before its owner
+ * confirms it, and then log into the account the owner confirmed. Whoever forgot the password
+ * they chose confirms first, then picks a new one (¿Olvidaste tu contraseña?).
  */
 export async function register(name: string, email: string, password: string): Promise<void> {
+  const checkedEmailAddress = checkedEmail(email);
   const account = {
     name: checkedName(name),
-    email: checkedEmail(email),
-    passwordHash: hashPassword(checkedPassword(password)),
+    email: checkedEmailAddress,
+    passwordHash: await hashPassword(checkedPassword(password)),
   };
-  const existing = await findUserByEmail(account.email);
+  const existing = await findUserByEmail(checkedEmailAddress);
   if (existing?.verified) {
     throw new HttpError(
       409,
       'Ya hay una cuenta con ese correo: inicia sesión o recupera tu contraseña.',
     );
   }
-  let user: User;
-  if (existing) {
-    user = Object.assign(existing, account);
-    await saveUser(user);
-  } else {
-    user = await createUser({ ...account, verified: false });
-  }
+  const user = existing ?? (await createUser({ ...account, verified: false }));
   const mail = await verificationMail(user);
   try {
     await sendMail(mail);
@@ -184,8 +184,8 @@ export async function requestPasswordReset(email: string): Promise<void> {
       user.email,
       'Cambia tu contraseña · Tournament System',
       [
-        `Hola, ${user.name}:`,
-        'Pediste cambiar la contraseña de tu cuenta. Si no fuiste tú, ignora este correo.',
+        'Hola:',
+        'Pediste cambiar la contraseña de tu cuenta de Tournament System. Si no fuiste tú, ignora este correo.',
         `El enlace vence en ${String(LINK_HOURS.reset)} hora.`,
       ],
       'Elegir una contraseña nueva',
@@ -201,7 +201,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
 export async function resetPassword(token: string, password: string): Promise<void> {
   const checked = checkedPassword(password);
   const { user } = await linkAccount(token, 'reset');
-  user.passwordHash = hashPassword(checked);
+  user.passwordHash = await hashPassword(checked);
   user.verified = true;
   await saveUser(user);
   await deleteAccountTokensOf(user.id, 'reset');

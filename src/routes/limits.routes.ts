@@ -15,8 +15,13 @@ export function limitsRouter(db: Database): Router {
   const router = Router();
   const limit = (options: Limit) => rateLimit(db, options);
 
-  // Logging in: 10 tries every 15 minutes per IP and email, enough to mistype, not to guess.
-  router.post('/sesion', limit({ name: 'sesion', max: 10, minutes: 15, key: ipAndEmail }));
+  // Logging in: 10 tries every 15 minutes per IP and email, enough to mistype, not to guess;
+  // and 30 per IP whatever the email, so nobody can try a few passwords on many accounts.
+  router.post(
+    '/sesion',
+    limit({ name: 'sesion', max: 10, minutes: 15, key: ipAndEmail }),
+    limit({ name: 'sesion-ip', max: 30, minutes: 15 }),
+  );
   // Trying the current password (Mi perfil): as limited as logging in.
   router.put('/cuenta/contrasena', limit({ name: 'contrasena', max: 10, minutes: 15 }));
   // Signing up and asking for links, per IP: nobody can flood inboxes or try many emails.

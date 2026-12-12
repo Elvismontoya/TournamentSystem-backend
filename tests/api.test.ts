@@ -1449,14 +1449,97 @@ describe('Sesión y dueño del torneo', () => {
     const other = await logIn(OTHER);
     const list = (await (await send('GET', `${api}/torneos`, other)).json()) as Json[];
     assert.ok(list.every((tournament) => tournament.id !== 'open-nacional-2026'));
-    assert.equal((await send('GET', base, other)).status, 403);
+    // Answered as a tournament that doesn't exist: nobody learns which ids are taken.
+    const seen = await send('GET', base, other);
+    assert.equal(seen.status, 404);
+    const missing = await send('GET', base.replace('open-nacional-2026', 'no-existe'), other);
+    assert.deepEqual(await seen.json(), await missing.json());
     const own = (await (await send('GET', base, auth)).json()) as Json;
     const me = (await (await send('GET', `${api}/sesion`, auth)).json()) as Json;
     assert.equal(own.ownerId, me.id);
 
     const edit = await send('POST', `${base}/participantes`, other, { name: 'Intruso' });
-    assert.equal(edit.status, 403);
-    assert.equal((await send('DELETE', base, other)).status, 403);
+    assert.equal(edit.status, 404);
+    assert.equal((await send('DELETE', base, other)).status, 404);
+  });
+});
+
+describe('Seguridad del servidor', () => {
+  it('responde con cabeceras de seguridad y sin decir qué servidor usa', async () => {
+    const response = await fetch(`${api}/health`);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('x-frame-options'), 'DENY');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(response.headers.get('x-powered-by'), null);
+  });
+
+  it('fuera de la importación, un cuerpo de más de 1 MB se rechaza con 413', async () => {
+    const response = await fetch(`${base}/participantes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: auth },
+      body: JSON.stringify({ name: 'x'.repeat(1_200_000) }),
+    });
+    assert.equal(response.status, 413);
+  });
+});
+
+describe('Topes por cuenta', () => {
+  /** Beto owns no tournament: the caps are tried on his account. */
+  let other = '';
+  const tournaments = () => base.replace(/\/open-nacional-2026$/, '');
+  async function create(name: string) {
+    return fetch(tournaments(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: other },
+      body: JSON.stringify({
+        name,
+        sport: 'Tenis de mesa',
+        format: 'Grupos + eliminación',
+        modalities: ['Individual'],
+        categories: ['Sub 13'],
+        divisions: ['Mixto'],
+        startDate: '2026-12-05',
+        endDate: null,
+        location: '',
+        tables: 4,
+        defaultGroupSize: 3,
+        qualifiersPerGroup: 1,
+        seeded: false,
+        scoring: 'sets',
+        setsPerMatch: 5,
+        knockoutSetsPerMatch: 5,
+        thirdPlaceMatch: true,
+        pointsWin: 2,
+        pointsLoss: 1,
+        pointsWalkover: 0,
+      }),
+    });
+  }
+
+  before(async () => {
+    other = await logIn(OTHER);
+  });
+
+  it('un torneo admite hasta 3000 participantes', async () => {
+    const created = (await (await create('Torneo grande')).json()) as { id: string };
+    const lines = Array.from({ length: 3001 }, (_, index) => `Jugador ${String(index)}, Club, M`);
+    const response = await fetch(`${tournaments()}/${created.id}/participantes/importar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: other },
+      body: JSON.stringify({ text: `Nombre, Delegación, Género\n${lines.join('\n')}` }),
+    });
+    assert.equal(response.status, 400);
+    assert.match(((await response.json()) as Json).error ?? '', /hasta 3000 participantes/);
+  });
+
+  it('una cuenta tiene hasta 200 torneos', async () => {
+    // One was created above: 199 more reach the cap.
+    for (let index = 1; index < 200; index++) {
+      assert.equal((await create(`Torneo ${String(index)}`)).status, 201);
+    }
+    const over = await create('Uno de más');
+    assert.equal(over.status, 400);
+    assert.match(((await over.json()) as Json).error ?? '', /hasta 200 torneos/);
   });
 });
 

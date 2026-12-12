@@ -236,3 +236,117 @@ describe('Cuentas', () => {
     }
   });
 });
+
+describe('Seguridad de las cuentas', () => {
+  // A database of their own: the attempt limits above don't get in the way.
+  let fresh: Awaited<ReturnType<typeof startTestApp>>;
+  let on = '';
+  const post = async (path: string, body: unknown, at = on, token?: string) => {
+    const response = await fetch(`${at}${path}`, {
+      method: path === '/cuenta/contrasena' ? 'PUT' : 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, data: (await response.json()) as Record<string, unknown> };
+  };
+  /** Starts the app again on the same database, as a restart does (fixed accounts again). */
+  const restart = async (body: (at: string) => Promise<void>) => {
+    const again = await startTestApp(fresh.db);
+    try {
+      await body(again.api);
+    } finally {
+      await again.stop();
+    }
+  };
+
+  before(async () => {
+    fresh = await startTestApp();
+    on = fresh.api;
+  });
+  after(async () => {
+    await fresh.stop();
+    await fresh.db.close();
+  });
+
+  it('volver a registrar un correo sin confirmar solo reenvía el enlace', async () => {
+    const BEA = { name: 'Bea', email: 'bea@club.test', password: 'clave-de-bea' };
+    assert.equal((await post('/cuenta/registro', BEA)).status, 201);
+    const intruder = { name: 'Intrusa <b>Gana</b>', email: BEA.email, password: 'clave-intrusa' };
+    assert.equal((await post('/cuenta/registro', intruder)).status, 201);
+    // The emails carry nothing typed in the form.
+    assert.doesNotMatch(outbox.at(-1)?.text ?? '', /Intrusa|Bea/);
+
+    const verified = await post('/cuenta/verificar', {
+      token: linkToken('bea@club.test', '/verificar'),
+    });
+    assert.equal((verified.data.user as { name: string }).name, 'Bea');
+    const taken = await post('/sesion', { email: BEA.email, password: intruder.password });
+    assert.equal(taken.status, 401);
+    assert.equal((await post('/sesion', BEA)).status, 200);
+  });
+
+  it('al reiniciar, una cuenta fija conserva la contraseña que le puso su organizador', async () => {
+    const login = await post('/sesion', { email: 'fija@club.test', password: 'clave-fija' });
+    const token = String(login.data.token);
+    const changed = await post(
+      '/cuenta/contrasena',
+      { current: 'clave-fija', password: 'clave-cambiada' },
+      on,
+      token,
+    );
+    assert.equal(changed.status, 200);
+
+    await restart(async (at) => {
+      const kept = await post(
+        '/sesion',
+        { email: 'fija@club.test', password: 'clave-cambiada' },
+        at,
+      );
+      assert.equal(kept.status, 200);
+      const old = await post('/sesion', { email: 'fija@club.test', password: 'clave-fija' }, at);
+      assert.equal(old.status, 401);
+    });
+  });
+
+  it('una cuenta fija registrada antes por otro sin confirmar queda con la contraseña fija', async () => {
+    const email = 'nueva-fija@club.test';
+    const early = { name: 'Otro', email, password: 'clave-de-otro' };
+    assert.equal((await post('/cuenta/registro', early)).status, 201);
+
+    const before = process.env.ACCOUNTS;
+    process.env.ACCOUNTS = JSON.stringify([
+      { name: 'Fija', email: 'fija@club.test', password: 'clave-fija' },
+      { name: 'Nueva Fija', email, password: 'clave-nueva-fija' },
+    ]);
+    try {
+      await restart(async (at) => {
+        const fixed = await post('/sesion', { email, password: 'clave-nueva-fija' }, at);
+        assert.equal(fixed.status, 200);
+        assert.equal((fixed.data.user as { name: string }).name, 'Nueva Fija');
+        assert.equal((await post('/sesion', early, at)).status, 401);
+      });
+    } finally {
+      process.env.ACCOUNTS = before;
+    }
+  });
+
+  it('limita a 30 los inicios de sesión por IP aunque cambie el correo', async () => {
+    const own = await startTestApp();
+    try {
+      const tries: number[] = [];
+      // Local requests may come from ::1 or 127.0.0.1, each with its own count: 61 at most.
+      while (tries.length < 61 && tries.at(-1) !== 429) {
+        const email = `nadie-${String(tries.length)}@club.test`;
+        tries.push((await post('/sesion', { email, password: 'cualquiera' }, own.api)).status);
+      }
+      assert.ok(tries.slice(0, 30).every((status) => status === 401));
+      assert.equal(tries.at(-1), 429);
+    } finally {
+      await own.stop();
+      await own.db.close();
+    }
+  });
+});

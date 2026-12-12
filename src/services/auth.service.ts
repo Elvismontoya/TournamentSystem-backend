@@ -11,7 +11,12 @@ import {
   saveSession,
   tokenHash,
 } from '../repositories/session.repository.ts';
-import { findUser, findUserByEmail, passwordMatches } from '../repositories/user.repository.ts';
+import {
+  decoyHash,
+  findUser,
+  findUserByEmail,
+  passwordMatches,
+} from '../repositories/user.repository.ts';
 
 const HOUR = 60 * 60 * 1000;
 const SHORT_SESSION = 12 * HOUR;
@@ -31,8 +36,10 @@ export async function login(
   remember: boolean,
 ): Promise<LoginResult> {
   const user = await findUserByEmail(email);
-  // The same answer for an unknown email and a wrong password: it doesn't tell which.
-  if (!user || !passwordMatches(password, user.passwordHash)) {
+  // The same answer for an unknown email and a wrong password, in the same time (an unknown
+  // email is checked against a decoy hash): it doesn't tell which.
+  const matches = await passwordMatches(password, user?.passwordHash ?? (await decoyHash()));
+  if (!user || !matches) {
     throw new HttpError(401, 'Correo o contraseña incorrectos.');
   }
   // Only once the password is right: it doesn't reveal which emails have an account.
