@@ -37,6 +37,7 @@ import {
   type Team,
 } from '../domain/players.ts';
 import type { TeamSystem } from '../domain/teams.ts';
+import { roundOf, splitRounds } from '../domain/groupRounds.ts';
 import {
   competitionKey,
   competitionsOf,
@@ -538,6 +539,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
         numero: groupIndex + 1,
         nombre: group.name,
         orden_desempate: group.tieOrder ?? null,
+        ronda: roundOf(group),
       });
       group.players.forEach((member, position) => {
         const team = isTeam(member);
@@ -547,12 +549,28 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
           posicion: position + 1,
           inscripcion_id: team ? null : member.id,
           equipo_id: team ? member.id : null,
+          ronda: roundOf(group),
         });
       });
       return id;
     });
 
     const counts = groups.map((group) => pairingsFor(group.players.length).length);
+    // Match IDs go round by round (in «Grupos sucesivos»; a single round otherwise): a new
+    // round's matches follow the earlier ones', which keep theirs.
+    const numberOf = new Map<number, (matchIndex: number) => number>();
+    let numbered = 0;
+    for (const round of splitRounds(groups, {})) {
+      const roundCounts = counts.slice(round.first, round.first + round.groups.length);
+      const offset = numbered;
+      round.groups.forEach((_, local) => {
+        numberOf.set(
+          round.first + local,
+          (matchIndex) => offset + groupMatchNumber(roundCounts, local, matchIndex),
+        );
+      });
+      numbered += sum(roundCounts);
+    }
     groups.forEach((group, groupIndex) => {
       pairingsFor(group.players.length).forEach(([a, b], matchIndex) => {
         const result = stage.results[`${String(groupIndex)}-${String(matchIndex)}`];
@@ -565,7 +583,7 @@ function rowsOf(loaded: LoadedTournament): Snapshot {
             grupo_id: groupIds[groupIndex],
             ronda: null,
             posicion: matchIndex,
-            numero: groupMatchNumber(counts, groupIndex, matchIndex),
+            numero: numberOf.get(groupIndex)?.(matchIndex) ?? 0,
             ...sideColumns(1, group.players[a]),
             ...sideColumns(2, group.players[b]),
             ...outcome(result),
@@ -767,6 +785,7 @@ interface TournamentData {
     numero: number;
     nombre: string;
     orden_desempate: string[] | null;
+    ronda: number;
   }[];
   grupo_integrantes: {
     grupo_id: string;
@@ -886,7 +905,7 @@ const TOURNAMENT_DATA = `SELECT
      JOIN equipos e ON e.id = r.equipo_id WHERE e.torneo_id = $1`,
     'x.equipo_id, x.posicion',
   )} AS equipo_integrantes,
-  ${list(`SELECT id, competencia_id, numero, nombre, orden_desempate FROM grupos WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.numero')} AS grupos,
+  ${list(`SELECT id, competencia_id, numero, nombre, orden_desempate, ronda FROM grupos WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.numero')} AS grupos,
   ${list(`SELECT grupo_id, posicion, inscripcion_id, equipo_id FROM grupo_integrantes WHERE ${OF_COMPETITIONS}`, 'x.grupo_id, x.posicion')} AS grupo_integrantes,
   ${list(`SELECT competencia_id, tamano, avisos FROM cuadros WHERE ${OF_COMPETITIONS}`, 'x.competencia_id')} AS cuadros,
   ${list(`SELECT competencia_id, posicion, tipo, grupo_id, puesto, pareja_id, equipo_id FROM cuadro_posiciones WHERE ${OF_COMPETITIONS}`, 'x.competencia_id, x.posicion')} AS cuadro_posiciones,
@@ -1130,6 +1149,7 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
           return participant ? [participant] : [];
         }),
         ...(group.orden_desempate === null ? {} : { tieOrder: group.orden_desempate }),
+        ...(group.ronda === 1 ? {} : { round: group.ronda }),
       };
     });
 

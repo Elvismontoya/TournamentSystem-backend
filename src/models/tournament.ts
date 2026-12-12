@@ -246,6 +246,20 @@ export type Division = (typeof DIVISIONS)[number];
 export const INDIVIDUAL = 'Individual';
 
 /**
+ * «Grupos sucesivos»: Individual plays rounds of groups until a final group, with no bracket
+ * (see domain/groupRounds.ts); the other modalities play groups and bracket as always.
+ */
+export const GROUP_ROUNDS_FORMAT = 'Grupos sucesivos';
+
+/** The competition plays successive rounds of groups (Individual in «Grupos sucesivos»). */
+export function playsGroupRounds(scope: {
+  settings: Pick<TournamentSettings, 'format'>;
+  modality: PlayedModality;
+}): boolean {
+  return scope.settings.format === GROUP_ROUNDS_FORMAT && scope.modality === INDIVIDUAL;
+}
+
+/**
  * Modalities with their competitions: Individual and Equipos (groups, then the bracket) and
  * the pairs' ones (straight to the bracket).
  */
@@ -478,5 +492,15 @@ export function scheduleKey(phase: 'groups' | 'knockout', group: number, index: 
 export function allScopes(tournament: Tournament): CategoryScope[] {
   return competitionsOf(tournament.settings).map((competition) =>
     scopeOf(tournament, competition.key),
+  );
+}
+
+/**
+ * The format decides how Individual is played (groups and bracket, or successive group
+ * rounds): it can't change once an Individual competition has a draw.
+ */
+export function formatLocked(tournament: Tournament): boolean {
+  return allScopes(tournament).some(
+    (scope) => scope.modality === INDIVIDUAL && (scope.groups !== null || scope.knockout !== null),
   );
 }

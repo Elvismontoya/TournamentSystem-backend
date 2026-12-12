@@ -22,6 +22,11 @@ export interface Group<P extends Participant = Player> {
    * break. Used only for a tie whose players are all in it.
    */
   tieOrder?: string[];
+  /**
+   * Round of groups it belongs to («Grupos sucesivos»: 2 = made of the 1st round's qualifiers…).
+   * Missing = 1, the draw's (every other format has only that one).
+   */
+  round?: number;
 }
 
 /** Points of one set: [first player, second player]; null = not entered yet. */

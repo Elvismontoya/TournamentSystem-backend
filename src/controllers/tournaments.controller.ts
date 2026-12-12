@@ -385,6 +385,14 @@ export const setWalkover: RequestHandler = (request, response) => {
   );
 };
 
+export const drawNextGroupRound: RequestHandler = (request, response) => {
+  response.json(service.drawNextGroupRound(id(request), category(request)));
+};
+
+export const deleteLastGroupRound: RequestHandler = (request, response) => {
+  response.json(service.deleteLastGroupRound(id(request), category(request)));
+};
+
 export const drawKnockout: RequestHandler = (request, response) => {
   response.json(service.drawTournamentKnockout(id(request), category(request)));
 };

@@ -54,14 +54,27 @@ import {
   type Team,
 } from '../domain/players.ts';
 import { encounterGames, encounterPlayers, type TeamSystem } from '../domain/teams.ts';
+import {
+  groupRoundName,
+  groupRoundsRanking,
+  isFinalRound,
+  nextRoundGroupCount,
+  ROUND_QUALIFIERS,
+  roundOf,
+  roundQualifiers,
+  splitRounds,
+  storedRoundAt,
+} from '../domain/groupRounds.ts';
 import { finalRanking, knockoutFinished, type RankingEntry } from '../domain/ranking.ts';
 import {
   allScopes,
   competitionsOf,
   gameCardKey,
   directEntrants,
+  formatLocked,
   groupEntrants,
   playsDirect,
+  playsGroupRounds,
   scheduleKey,
   scopeOf,
   teamRankedOf,
@@ -125,6 +138,8 @@ export interface SettingsView {
   teamSystem: TeamSystem;
   /** The team competitions have groups drawn: the system can't change. */
   teamSystemLocked: boolean;
+  /** An Individual competition has a draw: the format can't change. */
+  formatLocked: boolean;
 }
 
 /** One match of an encounter between two teams. */
@@ -226,6 +241,8 @@ export interface MatchView {
 
 export interface GroupView {
   name: string;
+  /** Its round (1 except in «Grupos sucesivos», where later rounds follow the 1st). */
+  round: number;
   /** Its players (Individual) or teams (Equipos). */
   players: Participant[];
   matches: MatchView[];
@@ -247,8 +264,40 @@ export interface GroupStageView {
   played: number;
   total: number;
   hasResults: boolean;
-  /** Size the main bracket will have (power of 2). */
+  /** Size the main bracket will have (power of 2; 0 in «Grupos sucesivos»: no bracket). */
   knockoutSize: number;
+}
+
+/** One round of groups of «Grupos sucesivos». */
+export interface GroupRoundView {
+  /** 1, 2… */
+  number: number;
+  /** "1.ª ronda". */
+  name: string;
+  /** Index of its first group in groupStage.groups (its groups go one after another). */
+  first: number;
+  /** How many groups it has. */
+  count: number;
+  /** A single group: the final group. */
+  final: boolean;
+}
+
+/** Successive group rounds (Individual in «Grupos sucesivos»). */
+export interface GroupRoundsView {
+  rounds: GroupRoundView[];
+  /**
+   * The round that can be drawn now (every group of the last one has its 1st and 2nd
+   * decided): its players and groups. Null while it can't, and once the final group is drawn.
+   */
+  next: {
+    number: number;
+    name: string;
+    players: number;
+    groupCount: number;
+    final: boolean;
+  } | null;
+  /** The last round can be deleted: it isn't the 1st and has no results. */
+  canDeleteLast: boolean;
 }
 
 /**
@@ -285,6 +334,8 @@ export interface CategoryView {
    */
   seedIds: string[];
   groupStage: GroupStageView | null;
+  /** «Grupos sucesivos» (Individual): its rounds of groups; null in any other competition. */
+  groupRounds: GroupRoundsView | null;
   knockout: KnockoutView | null;
   /** Final ranking (every player who played), once the competition is over; null before. */
   ranking: RankingEntry[] | null;
@@ -376,6 +427,7 @@ function settingsOf(tournament: Tournament): SettingsView {
     teamSystemLocked: scopes.some(
       (scope) => scope.modality === TEAM_MODALITY && scope.groups !== null,
     ),
+    formatLocked: formatLocked(tournament),
   };
 }
 
@@ -586,6 +638,10 @@ function singleGroupRanking(scope: CategoryScope): RankingEntry[] | null {
 }
 
 function rankingOf(tournament: CategoryScope): RankingEntry[] | null {
+  if (playsGroupRounds(tournament)) {
+    const { groups, results, settings } = tournament;
+    return groups ? groupRoundsRanking(splitRounds(groups, results), settings.groupRules) : null;
+  }
   if (isSingleGroup(tournament)) return singleGroupRanking(tournament);
   const { groups, results, settings } = tournament;
   const played = knockoutRoundsOf(tournament);
@@ -602,16 +658,27 @@ function rankingOf(tournament: CategoryScope): RankingEntry[] | null {
 
 function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageView | null {
   const { groups, results } = tournament;
-  const { qualifiersPerGroup, groupRules: rules } = tournament.settings;
+  const { groupRules: rules } = tournament.settings;
   if (!groups) return null;
+  const rounds = playsGroupRounds(tournament) ? splitRounds(groups, results) : null;
+  // «Grupos sucesivos»: the 1st and 2nd go on, and nobody from the final group (every
+  // unresolved tie there needs a draw: it decides the podium).
+  const cutOf = (groupIndex: number): number => {
+    if (!rounds) return tournament.settings.qualifiersPerGroup;
+    const round = storedRoundAt(rounds, groupIndex);
+    return round && isFinalRound(round) ? 0 : ROUND_QUALIFIERS;
+  };
 
   const views = groups.map((group, groupIndex): GroupView => {
     const finished = countFinished(group, groupIndex, results, rules);
     const total = matchCount(group);
     const table = computeGroupTable(group, groupIndex, results, rules);
     const unresolved = table.rows.filter((row) => row.tieUnresolved);
+    const cut = cutOf(groupIndex);
+    const final = rounds !== null && cut === 0;
     return {
       name: group.name,
+      round: roundOf(group),
       players: group.players,
       matches: pairingsFor(group.players.length).map((pair, index): MatchView => {
         const result = results[matchKey(groupIndex, index)];
@@ -638,26 +705,62 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
       total,
       complete: finished === total,
       hasResults: groupHasResults(groupIndex, results),
-      qualifiers: getQualifiers(group, groupIndex, results, qualifiersPerGroup, rules).map(
-        (row) => row?.player ?? null,
-      ),
+      qualifiers:
+        cut === 0
+          ? []
+          : getQualifiers(group, groupIndex, results, cut, rules).map((row) => row?.player ?? null),
       qualificationPending:
         finished === total &&
-        unresolved.some((row) => row.position <= qualifiersPerGroup) &&
-        unresolved.some((row) => row.position > qualifiersPerGroup),
+        (final
+          ? unresolved.length > 0
+          : unresolved.some((row) => row.position <= cut) &&
+            unresolved.some((row) => row.position > cut)),
     };
   });
+  // Players are drawn into the 1st round: later rounds take theirs from it.
+  const drawn = rounds ? (rounds.at(0)?.groups ?? []) : groups;
 
   return {
     groups: views,
     // Individual players (or teams) registered after the draw (or taken out by hand).
     withoutGroup: groupEntrants(tournament).filter(
-      (player: Participant) => !locatePlayer(groups, player),
+      (player: Participant) => !locatePlayer(drawn, player),
     ),
     played: views.reduce((sum, group) => sum + group.finished, 0),
     total: views.reduce((sum, group) => sum + group.total, 0),
     hasResults: views.some((group) => group.hasResults),
-    knockoutSize: bracketSize(groups.length * qualifiersPerGroup),
+    knockoutSize: rounds ? 0 : bracketSize(groups.length * tournament.settings.qualifiersPerGroup),
+  };
+}
+
+/** «Grupos sucesivos»: its rounds and the one that can be drawn next (null elsewhere). */
+function groupRoundsOf(scope: CategoryScope): GroupRoundsView | null {
+  if (!playsGroupRounds(scope) || !scope.groups) return null;
+  const rounds = splitRounds(scope.groups, scope.results);
+  const last = rounds.at(-1);
+  const qualifiers = last ? roundQualifiers(last, scope.settings.groupRules) : null;
+  const groupCount = qualifiers
+    ? nextRoundGroupCount(qualifiers.length, scope.settings.defaultGroupSize)
+    : 0;
+  return {
+    rounds: rounds.map((round) => ({
+      number: round.number,
+      name: groupRoundName(round.number - 1),
+      first: round.first,
+      count: round.groups.length,
+      final: isFinalRound(round),
+    })),
+    next:
+      last && qualifiers
+        ? {
+            number: last.number + 1,
+            name: groupRoundName(last.number),
+            players: qualifiers.length,
+            groupCount,
+            final: groupCount === 1,
+          }
+        : null,
+    canDeleteLast: last !== undefined && last.number > 1 && !anyResults(last.results),
   };
 }
 
@@ -671,8 +774,11 @@ function seedsOf(tournament: CategoryScope): Participant[] {
     return players.slice(0, groupCountFor(players.length, settings.defaultGroupSize));
   }
   // The draw puts each seed first in its group (player 1): that's who heads it, even when
-  // nobody has a ranking.
-  return groups.flatMap((group) => group.players.slice(0, 1));
+  // nobody has a ranking. In «Grupos sucesivos», the draw's groups: the 1st round's.
+  const drawn = playsGroupRounds(tournament)
+    ? groups.filter((group) => roundOf(group) === 1)
+    : groups;
+  return drawn.flatMap((group) => group.players.slice(0, 1));
 }
 
 /** Pairs (or teams) of a competition without groups in its bracket (all before the draw). */
@@ -699,8 +805,11 @@ function categoryView(
   competition: Competition,
   plan: ProgramPlan,
 ): CategoryView {
-  const knockout = isSingleGroup(scope) ? null : knockoutOf(scope, plan);
+  const rounds = playsGroupRounds(scope);
+  const knockout = isSingleGroup(scope) || rounds ? null : knockoutOf(scope, plan);
   const singleGroup = isSingleGroup(scope);
+  // Its table (single group) or the final group (successive rounds) decides it, not a bracket.
+  const byGroups = singleGroup || rounds;
   const direct = playsDirect(scope);
   const entrants = direct ? directEntrants(scope) : [];
   // Doubles with a single pair, or Equipos with a single team (and no bracket): nobody to play,
@@ -723,12 +832,12 @@ function categoryView(
     withoutBracket: entrants.filter((entrant) => !inBracket.has(entrant)),
     seedIds: (direct ? directSeeds(scope) : seedsOf(scope)).map((seed) => seed.id),
     groupStage: groupStageOf(scope, plan),
+    groupRounds: groupRoundsOf(scope),
     knockout,
     ranking,
     singleGroup,
-    champion:
-      alone ?? (singleGroup ? (ranking?.at(0)?.player ?? null) : (knockout?.champion ?? null)),
-    finished: alone !== null || (singleGroup ? ranking !== null : (knockout?.finished ?? false)),
+    champion: alone ?? (byGroups ? (ranking?.at(0)?.player ?? null) : (knockout?.champion ?? null)),
+    finished: alone !== null || (byGroups ? ranking !== null : (knockout?.finished ?? false)),
   };
 }
 

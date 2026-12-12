@@ -47,6 +47,61 @@ export interface RoundQualifier<P extends Participant = Participant> {
   place: number;
 }
 
+/**
+ * A round as a competition keeps it: every round's groups go one after another in one list
+ * (each with its `round`), and its results are keyed by the group's place in that list. So a
+ * group keeps its number, and its matches their keys, when later rounds are drawn.
+ */
+export interface StoredRound<P extends Participant = Participant> extends GroupRound<P> {
+  /** 1, 2… */
+  number: number;
+  /** Index in the competition's list of its first group. */
+  first: number;
+}
+
+/** The round a group belongs to (1 when not set: the draw's). */
+export const roundOf = (group: Group<Participant>): number => group.round ?? 1;
+
+/**
+ * A competition's groups (every round, in order) split by round, each with its results keyed
+ * within the round (as the rules here use them).
+ */
+export function splitRounds<P extends Participant>(
+  groups: Group<P>[],
+  results: Results,
+): StoredRound<P>[] {
+  const rounds: StoredRound<P>[] = [];
+  groups.forEach((group, index) => {
+    const number = roundOf(group);
+    let round = rounds.at(-1);
+    if (round?.number !== number) {
+      round = { number, first: index, groups: [], results: {} };
+      rounds.push(round);
+    }
+    round.groups.push(group);
+  });
+  for (const round of rounds) {
+    round.groups.forEach((_, local) => {
+      const prefix = `${String(round.first + local)}-`;
+      for (const [key, result] of Object.entries(results)) {
+        if (key.startsWith(prefix))
+          round.results[`${String(local)}-${key.slice(prefix.length)}`] = result;
+      }
+    });
+  }
+  return rounds;
+}
+
+/** The stored round a group of the competition's list belongs to. */
+export function storedRoundAt<P extends Participant>(
+  rounds: StoredRound<P>[],
+  groupIndex: number,
+): StoredRound<P> | undefined {
+  return rounds.find(
+    (round) => groupIndex >= round.first && groupIndex < round.first + round.groups.length,
+  );
+}
+
 /** A round with a single group is the final group. */
 export function isFinalRound(round: GroupRound): boolean {
   return round.groups.length === 1;
@@ -275,11 +330,13 @@ export function groupRoundsRanking<P extends Participant>(
 
   for (let roundIndex = rounds.length - 2; roundIndex >= 0; roundIndex--) {
     const round = rounds[roundIndex];
-    const goingOn = new Set(rounds[roundIndex + 1]?.groups.flatMap((group) => group.players));
+    const goingOn = new Set(
+      rounds[roundIndex + 1]?.groups.flatMap((group) => group.players.map(({ id }) => id)),
+    );
     const out = round.groups
       .flatMap((group, groupIndex) =>
         computeGroupTable(group, groupIndex, round.results, rules)
-          .rows.filter((row) => !goingOn.has(row.player))
+          .rows.filter((row) => !goingOn.has(row.player.id))
           .map((row) => ({ player: row.player, place: row.position, groupIndex })),
       )
       .sort((a, b) => a.place - b.place || a.groupIndex - b.groupIndex);

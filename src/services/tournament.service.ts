@@ -40,6 +40,16 @@ import {
   type Entrant,
   type KnockoutDraw,
 } from '../domain/knockout.ts';
+import {
+  drawNextRound,
+  groupRoundName,
+  isFinalRound,
+  nextRoundGroupCount,
+  roundQualifiers,
+  splitRounds,
+  storedRoundAt,
+  type StoredRound,
+} from '../domain/groupRounds.ts';
 import { pairGenderProblem, pairsFromLabels, type LabeledPair } from '../domain/pairs.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
 import { withMovedCompetitions } from '../domain/program.ts';
@@ -95,12 +105,14 @@ import {
   DIRECT_TEAMS,
   directEntrants,
   DIVISIONS,
+  formatLocked,
   gameCardKey,
   groupEntrants,
   INDIVIDUAL,
   isDirectKnockout,
   nameTeams,
   playsDirect,
+  playsGroupRounds,
   teamDivisions,
   teamRankedOf,
   type Competition,
@@ -197,6 +209,23 @@ function requireGroupStageOpen(scope: CategoryScope): void {
 function requireGroups(scope: CategoryScope) {
   if (!scope.groups) throw new HttpError(409, 'Primero sortea los grupos.');
   return scope.groups;
+}
+
+/**
+ * «Grupos sucesivos»: only the last round drawn can change (its groups, results and ties);
+ * the earlier ones decided who plays it. Other competitions have a single round.
+ */
+function requireLastRound(scope: CategoryScope, groupIndex: number): void {
+  if (!playsGroupRounds(scope) || !scope.groups) return;
+  const rounds = splitRounds(scope.groups, {});
+  const last = rounds.at(-1);
+  const round = storedRoundAt(rounds, groupIndex);
+  if (last && round && round !== last) {
+    throw new HttpError(
+      409,
+      `La ${groupRoundName(last.number - 1)} ya está sorteada: bórrala para cambiar la ${groupRoundName(round.number - 1)}.`,
+    );
+  }
 }
 export function getTournament(tournamentId: string): TournamentView {
   return tournamentView(load(tournamentId));
@@ -422,6 +451,12 @@ function checkedSettings(
   const divisions = divisionsOf(update.divisions ?? current.divisions);
   const sport = text(update.sport, 'el deporte', true);
   const format = text(update.format, 'el formato', true);
+  if (format !== current.format && formatLocked(tournament)) {
+    throw new HttpError(
+      409,
+      'El individual ya tiene sorteo: el formato del torneo no se puede cambiar.',
+    );
+  }
   const modalities = names(update.modalities, 'modalidad');
   // Every competition that goes away must have nothing drawn; every individual player must
   // still have a competition (their category, and their gender's division unless it is
@@ -2095,6 +2130,7 @@ export function setGroupPlayers(
   if (!Number.isInteger(groupIndex) || groupIndex < 0 || groupIndex >= groups.length) {
     throw new HttpError(404, 'Grupo no encontrado.');
   }
+  requireLastRound(tournament, groupIndex);
   if (playerIds.length < MIN_GROUP_SIZE || playerIds.length > MAX_GROUP_SIZE) {
     throw new HttpError(
       400,
@@ -2118,7 +2154,9 @@ export function setGroupPlayers(
     return player;
   });
 
-  const { groups: next, touched } = replaceGroupPlayers(groups, groupIndex, players);
+  const { groups: next, touched } = playsGroupRounds(tournament)
+    ? replaceRoundPlayers(groups, groupIndex, players)
+    : replaceGroupPlayers(groups, groupIndex, players);
   tournament.groups = next;
   // Matches of every group touched changed: their results no longer apply.
   tournament.results = Object.fromEntries(
@@ -2127,6 +2165,42 @@ export function setGroupPlayers(
     ),
   );
   return saveScope(owner, tournament);
+}
+
+/**
+ * replaceGroupPlayers within the round of the group (a round's players stay in it). After the
+ * 1st round, its players are the ones who went on: they can only trade groups.
+ */
+function replaceRoundPlayers(
+  groups: Group<Participant>[],
+  groupIndex: number,
+  players: Participant[],
+): { groups: Group<Participant>[]; touched: number[] } {
+  const round = storedRoundAt(splitRounds(groups, {}), groupIndex);
+  if (!round) throw new HttpError(404, 'Grupo no encontrado.');
+  const { first } = round;
+  const replaced = replaceGroupPlayers(round.groups, groupIndex - first, players);
+  if (round.number > 1) {
+    const ids = (list: Group<Participant>[]) =>
+      list
+        .flatMap((group) => group.players.map(({ id }) => id))
+        .sort()
+        .join();
+    if (ids(replaced.groups) !== ids(round.groups)) {
+      throw new HttpError(
+        400,
+        `En la ${groupRoundName(round.number - 1)} juegan los clasificados de la anterior: solo pueden cambiar de grupo entre ellos.`,
+      );
+    }
+  }
+  return {
+    groups: [
+      ...groups.slice(0, first),
+      ...replaced.groups,
+      ...groups.slice(first + round.groups.length),
+    ],
+    touched: replaced.touched.map((index) => first + index),
+  };
 }
 
 /**
@@ -2145,6 +2219,7 @@ export function setTieOrder(
   requireGroupStageOpen(tournament);
   const group = Number.isInteger(groupIndex) ? groups[groupIndex] : undefined;
   if (!group) throw new HttpError(404, 'Grupo no encontrado.');
+  requireLastRound(tournament, groupIndex);
   const { results, settings } = tournament;
 
   if (playerIds.length === 0) {
@@ -2187,6 +2262,7 @@ function requireMatch(tournament: CategoryScope, groupIndex: number, matchIndex:
   requireGroupStageOpen(tournament);
   const group = Number.isInteger(groupIndex) ? groups[groupIndex] : undefined;
   if (!group) throw new HttpError(404, 'Grupo no encontrado.');
+  requireLastRound(tournament, groupIndex);
   if (
     !Number.isInteger(matchIndex) ||
     matchIndex < 0 ||
@@ -2365,6 +2441,92 @@ export function setWalkover(
   return saveScope(owner, tournament);
 }
 
+/* ---------- Successive group rounds («Grupos sucesivos») ---------- */
+
+/** The rounds of a competition that plays them (409 for any other). */
+function requireGroupRounds(scope: CategoryScope): StoredRound[] {
+  if (!playsGroupRounds(scope)) {
+    throw new HttpError(409, 'Solo el individual de «Grupos sucesivos» juega rondas de grupos.');
+  }
+  return splitRounds(requireGroups(scope), scope.results);
+}
+
+/** Group index of a group match's result ("2-1") or schedule/cards key ("g:2-1", "g:2-1/0"). */
+function groupIndexOfKey(key: string): number | null {
+  const match = /^(?:g:)?(\d+)-/.exec(key);
+  return match ? Number(match[1]) : null;
+}
+
+/** Entries of a record whose group (by key) is before `first`: the later groups' go. */
+function beforeGroup<T>(record: Partial<Record<string, T>>, first: number) {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => {
+      const index = groupIndexOfKey(key);
+      return index === null || index < first;
+    }),
+  );
+}
+
+/**
+ * Draws the next round once every group of the last one has its 1st and 2nd decided: with 4
+ * or fewer of them, the final group; otherwise new groups of the tournament's group size. Its
+ * groups go on numbering after the earlier rounds'.
+ */
+export function drawNextGroupRound(tournamentId: string, category: string): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  const rounds = requireGroupRounds(scope);
+  const groups = scope.groups ?? [];
+  const last = rounds.at(-1);
+  if (!last) throw new HttpError(409, 'Primero sortea los grupos.');
+  if (isFinalRound(last)) {
+    throw new HttpError(409, 'El grupo final ya está sorteado: no hay más rondas.');
+  }
+  const qualifiers = roundQualifiers(last, scope.settings.groupRules);
+  if (!qualifiers) {
+    throw new HttpError(
+      409,
+      `La ${groupRoundName(last.number - 1)} aún no termina: la siguiente ronda se sortea cuando cada grupo tiene su 1.º y su 2.º (todos los partidos jugados y los empates resueltos).`,
+    );
+  }
+  const groupCount = nextRoundGroupCount(qualifiers.length, scope.settings.defaultGroupSize);
+  const drawn = drawNextRound(qualifiers, groupCount, Math.random).map(
+    (group, index): Group<Participant> => ({
+      ...group,
+      name: String(groups.length + index + 1),
+      round: last.number + 1,
+    }),
+  );
+  scope.groups = [...groups, ...drawn];
+  return saveScope(owner, scope);
+}
+
+/**
+ * Deletes the last round drawn (not the 1st: that is drawn again with the group draw) while
+ * it has no results, with its schedule and cards.
+ */
+export function deleteLastGroupRound(tournamentId: string, category: string): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  const rounds = requireGroupRounds(scope);
+  const last = rounds.at(-1);
+  if (!last || last.number === 1) {
+    throw new HttpError(
+      409,
+      'Solo está la 1.ª ronda: para cambiarla, vuelve a sortear los grupos.',
+    );
+  }
+  if (anyResults(last.results)) {
+    throw new HttpError(
+      409,
+      `La ${groupRoundName(last.number - 1)} ya tiene resultados: no se puede borrar.`,
+    );
+  }
+  scope.groups = (scope.groups ?? []).slice(0, last.first);
+  scope.results = beforeGroup(scope.results, last.first);
+  scope.schedule = beforeGroup(scope.schedule, last.first);
+  scope.cards = beforeGroup(scope.cards, last.first);
+  return saveScope(owner, scope);
+}
+
 /* ---------- Knockout ---------- */
 
 function requireKnockoutNotStarted(tournament: CategoryScope): void {
@@ -2442,6 +2604,12 @@ export function drawTournamentKnockout(tournamentId: string, category: string): 
       drawDirectKnockout(entrants, Math.random, tournament.settings.seeded),
     );
     return saveScope(owner, tournament);
+  }
+  if (playsGroupRounds(tournament)) {
+    throw new HttpError(
+      409,
+      'En «Grupos sucesivos» el individual no tiene llaves: se juegan rondas de grupos hasta el grupo final.',
+    );
   }
   const groups = requireGroups(tournament);
   if (groups.length === 1) {

@@ -417,7 +417,7 @@ describe('Esquema y mantenimiento', () => {
         [men, group, luis, juan],
       );
 
-      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6, 7, 8, 9, 10]);
+      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6, 7, 8, 9, 10, 11]);
       // Migrations 6 and 10: an existing tournament's encounters last the default 2 hours.
       const [lengths] = await query<{ minutos_encuentro: number }>(
         'SELECT minutos_encuentro FROM torneos WHERE id = $1',

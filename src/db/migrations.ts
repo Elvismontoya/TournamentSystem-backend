@@ -749,6 +749,31 @@ USING competencias co JOIN modalidades m ON m.id = co.modalidad_id
 WHERE c.competencia_id = co.id AND c.tipo = 'grupo' AND m.codigo = 'equipos';
 `;
 
+/**
+ * «Grupos sucesivos»: Individual plays rounds of groups (the 1st and 2nd of each go on to the
+ * next round) until a final group. Every group belongs to a round (1 = the draw's): numbers go
+ * on across rounds (the program and the Match IDs keep naming a group by its number), and a
+ * player is in one group per round.
+ */
+const GROUP_ROUNDS = `
+INSERT INTO formatos (codigo, nombre, disponible) VALUES
+  ('grupos-sucesivos', 'Grupos sucesivos', true);
+
+ALTER TABLE grupos ADD COLUMN ronda smallint NOT NULL DEFAULT 1 CHECK (ronda >= 1);
+ALTER TABLE grupos ADD CONSTRAINT grupos_ronda_unico UNIQUE (id, competencia_id, ronda);
+
+ALTER TABLE grupo_integrantes ADD COLUMN ronda smallint NOT NULL DEFAULT 1;
+ALTER TABLE grupo_integrantes
+  DROP CONSTRAINT grupo_integrantes_competencia_id_inscripcion_id_key,
+  DROP CONSTRAINT grupo_integrantes_equipo_unico,
+  ADD CONSTRAINT grupo_integrantes_ronda_fkey FOREIGN KEY (grupo_id, competencia_id, ronda)
+    REFERENCES grupos (id, competencia_id, ronda) ON DELETE CASCADE ON UPDATE CASCADE,
+  ADD CONSTRAINT grupo_integrantes_un_grupo_por_ronda
+    UNIQUE (competencia_id, ronda, inscripcion_id) DEFERRABLE INITIALLY DEFERRED,
+  ADD CONSTRAINT grupo_integrantes_equipo_unico
+    UNIQUE (competencia_id, ronda, equipo_id) DEFERRABLE INITIALLY DEFERRED;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -764,6 +789,7 @@ export const MIGRATIONS: Migration[] = [
     name: 'encuentros de 2 horas, programados uno a uno',
     sql: ENCOUNTER_BY_ENCOUNTER,
   },
+  { version: 11, name: 'grupos sucesivos', sql: GROUP_ROUNDS },
 ];
 
 /** What the migrations need from the database. */

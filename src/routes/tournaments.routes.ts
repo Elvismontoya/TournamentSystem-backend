@@ -55,6 +55,9 @@ tournamentsRouter.get(`${stage}/grupos/vista-previa`, owner, controller.previewG
 tournamentsRouter.post(`${stage}/grupos/sorteo`, owner, controller.drawGroups);
 tournamentsRouter.put(`${stage}/grupos/:groupIndex/jugadores`, owner, controller.setGroupPlayers);
 tournamentsRouter.put(`${stage}/grupos/:groupIndex/desempate`, owner, controller.setTieOrder);
+// «Grupos sucesivos»: the next round of groups (or the final group), and deleting the last one.
+tournamentsRouter.post(`${stage}/grupos/siguiente-ronda`, owner, controller.drawNextGroupRound);
+tournamentsRouter.delete(`${stage}/grupos/siguiente-ronda`, owner, controller.deleteLastGroupRound);
 tournamentsRouter.put(
   `${stage}/grupos/:groupIndex/partidos/:matchIndex/sets/:setIndex`,
   owner,
