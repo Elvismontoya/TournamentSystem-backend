@@ -681,10 +681,11 @@ describe('Crear torneo', () => {
     assert.equal((again.data as { id: string }).id, 'copa-sub-13-nandu-2');
 
     const list = await request('GET', '');
-    const ids = (list.data as unknown as { id: string; registered: number }[]).map(
-      (entry) => entry.id,
-    );
-    assert.ok(ids.includes('copa-sub-13-nandu'));
+    const entries = list.data as unknown as { id: string; divisions: string[] }[];
+    const listed = entries.find((entry) => entry.id === 'copa-sub-13-nandu');
+    assert.ok(listed);
+    // Each card shows the tournament's divisions.
+    assert.deepEqual(listed.divisions, ['Mixto']);
   });
 
   const sub11 = `/categorias/${encodeURIComponent('Sub 11 · Mixto')}`;

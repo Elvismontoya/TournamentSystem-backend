@@ -5,7 +5,7 @@
 
 import { currentWork, sql } from '../db/context.ts';
 import { loadTournamentRows, newLoadedTournament } from '../db/tournamentMapper.ts';
-import type { Tournament } from '../models/tournament.ts';
+import type { Division, Tournament } from '../models/tournament.ts';
 
 /**
  * Reads a tournament (by its slug) into the unit of work, so findTournament has it. With
@@ -61,6 +61,8 @@ export interface TournamentListing {
   modalityIds: number[];
   /** Category of each competition, in order (repeated once per division and modality). */
   categoryIds: number[];
+  /** The tournament's divisions (Masculino, Femenino or Mixto), as set. */
+  divisions: Division[];
   startDate: string | null;
   registered: number;
 }
@@ -73,6 +75,7 @@ export async function listTournaments(ownerId: string): Promise<TournamentListin
                   ORDER BY m.orden)::int[] AS "modalityIds",
             ARRAY(SELECT categoria_id FROM competencias c WHERE c.torneo_id = t.id
                   ORDER BY c.orden)::int[] AS "categoryIds",
+            t.ramas::text[] AS divisions,
             t.fecha_inicio::text AS "startDate",
             (SELECT count(*) FROM inscripciones i WHERE i.torneo_id = t.id)::int AS registered
      FROM torneos t WHERE t.organizador_id = $1 ORDER BY t.creado, t.id`,

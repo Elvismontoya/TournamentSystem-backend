@@ -724,6 +724,8 @@ export interface TournamentSummary {
   format: string;
   modalities: string[];
   categories: string[];
+  /** The tournament's divisions (its cards show them in their colours). */
+  divisions: Division[];
   startDate: string | null;
   registered: number;
 }
@@ -738,6 +740,7 @@ export async function listTournaments(ownerId: string): Promise<TournamentSummar
     modalities: listing.modalityIds.map(catalog.modalityName),
     // One competition per category and division: each category once, in order.
     categories: [...new Set(listing.categoryIds.map(catalog.categoryName))],
+    divisions: listing.divisions,
     startDate: listing.startDate,
     registered: listing.registered,
   }));
