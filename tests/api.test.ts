@@ -1503,6 +1503,86 @@ describe('Crear torneo', () => {
     assert.deepEqual(data.players, []);
     assert.equal(categoryOf(data, 'U11 · Mixto')?.groupStage, null);
   });
+
+  it('un grupo nuevo a mano: con jugadores de otros grupos o sin grupo, al final', async () => {
+    const created = await request('POST', '', {
+      ...wizard,
+      name: 'Copa Grupo Nuevo',
+      categories: ['U11'],
+    });
+    const id = `/${(created.data as { id: string }).id}`;
+    const stage = `${id}${sub11}`;
+    const names = ['Ana', 'Bea', 'Caro', 'Dani', 'Eva', 'Fer', 'Gabi', 'Hugo', 'Iris', 'Juan'];
+    for (const name of names) {
+      await request('POST', `${id}/participantes`, { name, delegation: 'Club', ranking: null });
+    }
+    interface Groups {
+      groupStage: {
+        groups: {
+          name: string;
+          players: { id: string }[];
+          matches: { summary: { finished: boolean } }[];
+        }[];
+        withoutGroup: { id: string }[];
+      };
+    }
+    const groupsOf = (data: Record<string, unknown>) =>
+      (categoryOf(data, 'U11 · Mixto') as unknown as Groups).groupStage;
+    // Not before the draw.
+    assert.equal((await request('POST', `${stage}/grupos`, { playerIds: [] })).status, 409);
+
+    // 10 players: two groups of 5, and a result in the first.
+    await request('POST', `${stage}/grupos/sorteo`, { groupSize: 5 });
+    await request('PUT', `${stage}/grupos/0/partidos/0/marcador`, { side: 0, value: 3 });
+    await request('PUT', `${stage}/grupos/0/partidos/0/marcador`, { side: 1, value: 0 });
+    // Registered after the draw: without a group.
+    const late = await request('POST', `${id}/participantes`, {
+      name: 'Kike',
+      delegation: 'Club',
+      ranking: null,
+    });
+    const before = groupsOf(late.data.view as Record<string, unknown>);
+    assert.equal(before.groups.length, 2);
+    assert.equal(before.withoutGroup.length, 1);
+    const [first, second] = before.groups;
+    const [newcomer] = before.withoutGroup;
+    const lastOf = (group: { players: { id: string }[] }) => group.players.at(-1)?.id ?? '';
+
+    const tooFew = await request('POST', `${stage}/grupos`, {
+      playerIds: [lastOf(first), newcomer.id],
+    });
+    assert.equal(tooFew.status, 400);
+    // A group left with fewer than 3: nothing changes.
+    const emptied = await request('POST', `${stage}/grupos`, {
+      playerIds: first.players.slice(0, 3).map((player) => player.id),
+    });
+    assert.equal(emptied.status, 400);
+    assert.equal(emptied.data.error, 'El Grupo 1 quedaría con 2: un grupo necesita al menos 3.');
+
+    const added = await request('POST', `${stage}/grupos`, {
+      playerIds: [lastOf(first), lastOf(second), newcomer.id],
+    });
+    assert.equal(added.status, 201);
+    const after = groupsOf(added.data);
+    assert.deepEqual(
+      after.groups.map((group) => [group.name, group.players.length]),
+      [
+        ['1', 4],
+        ['2', 4],
+        ['3', 3],
+      ],
+    );
+    assert.deepEqual(
+      after.groups[2]?.players.map((player) => player.id),
+      [lastOf(first), lastOf(second), newcomer.id],
+    );
+    assert.deepEqual(after.withoutGroup, []);
+    // The first group lost a player: its result no longer applies.
+    assert.equal(
+      after.groups[0]?.matches.some((match) => match.summary.finished),
+      false,
+    );
+  });
 });
 describe('Sesión y dueño del torneo', () => {
   const send = (method: string, url: string, authorization?: string, data?: unknown) =>

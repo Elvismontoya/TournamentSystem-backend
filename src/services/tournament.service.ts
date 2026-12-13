@@ -2,6 +2,7 @@
 // Every action returns the updated view, so the frontend always shows the server's state.
 
 import {
+  addGroup,
   anyResults,
   computeGroupTable,
   countFinished,
@@ -2299,6 +2300,75 @@ export function drawTournamentGroups(
   return saveScope(owner, tournament);
 }
 
+/** The players (Equipos: teams) of a group set by hand: 3-6, none repeated, all playing it. */
+function groupParticipants(tournament: CategoryScope, playerIds: string[]): Participant[] {
+  if (playerIds.length < MIN_GROUP_SIZE || playerIds.length > MAX_GROUP_SIZE) {
+    throw new HttpError(
+      400,
+      `Un grupo necesita entre ${String(MIN_GROUP_SIZE)} y ${String(MAX_GROUP_SIZE)} jugadores.`,
+    );
+  }
+  if (new Set(playerIds).size !== playerIds.length) {
+    throw new HttpError(400, 'Un jugador está repetido en el grupo.');
+  }
+  return playerIds.map((id): Participant => {
+    if (tournament.modality === TEAM_MODALITY) {
+      const team = tournament.teams.find((candidate) => candidate.id === id);
+      if (!team) throw new HttpError(400, 'Hay un equipo que no juega esta competencia.');
+      return team;
+    }
+    const player = tournament.players.find((candidate) => candidate.id === id);
+    if (!player) throw new HttpError(400, 'Hay un jugador que no está inscrito en esta categoría.');
+    if (!player.modalities.individual) {
+      throw new HttpError(400, `${player.name} no juega individual: no puede estar en un grupo.`);
+    }
+    return player;
+  });
+}
+
+/**
+ * A group added by hand at the end, with players taken from other groups (which lose those
+ * matches' results) or without one. Not once the bracket is drawn (it counts the groups) nor,
+ * in «Grupos sucesivos», after the 1st round.
+ */
+export function addGroupByHand(
+  tournamentId: string,
+  category: string,
+  playerIds: string[],
+): TournamentView {
+  const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
+  const groups = requireGroups(tournament);
+  requireGroupStageOpen(tournament);
+  if (tournament.knockout) {
+    throw new HttpError(
+      409,
+      'Las llaves ya están sorteadas: un grupo más cambia los clasificados. Vuelve a sortear los grupos para armarlos de nuevo.',
+    );
+  }
+  if (playsGroupRounds(tournament) && splitRounds(groups, {}).length > 1) {
+    throw new HttpError(
+      409,
+      'Solo se agregan grupos en la 1.ª ronda: las siguientes se arman con los que pasan.',
+    );
+  }
+  const added = addGroup(groups, groupParticipants(tournament, playerIds));
+  if ('tooSmall' in added) {
+    const { name, size } = added.tooSmall;
+    throw new HttpError(
+      400,
+      `El Grupo ${name} quedaría con ${String(size)}: un grupo necesita al menos ${String(MIN_GROUP_SIZE)}.`,
+    );
+  }
+  tournament.groups = added.groups;
+  // Matches of every group that lost players changed: their results no longer apply.
+  tournament.results = Object.fromEntries(
+    Object.entries(tournament.results).filter(
+      ([key]) => !added.touched.some((index) => key.startsWith(`${String(index)}-`)),
+    ),
+  );
+  return saveScope(owner, tournament);
+}
+
 export function setGroupPlayers(
   tournamentId: string,
   category: string,
@@ -2312,28 +2382,7 @@ export function setGroupPlayers(
     throw new HttpError(404, 'Grupo no encontrado.');
   }
   requireLastRound(tournament, groupIndex);
-  if (playerIds.length < MIN_GROUP_SIZE || playerIds.length > MAX_GROUP_SIZE) {
-    throw new HttpError(
-      400,
-      `Un grupo necesita entre ${String(MIN_GROUP_SIZE)} y ${String(MAX_GROUP_SIZE)} jugadores.`,
-    );
-  }
-  if (new Set(playerIds).size !== playerIds.length) {
-    throw new HttpError(400, 'Un jugador está repetido en el grupo.');
-  }
-  const players = playerIds.map((id): Participant => {
-    if (tournament.modality === TEAM_MODALITY) {
-      const team = tournament.teams.find((candidate) => candidate.id === id);
-      if (!team) throw new HttpError(400, 'Hay un equipo que no juega esta competencia.');
-      return team;
-    }
-    const player = tournament.players.find((candidate) => candidate.id === id);
-    if (!player) throw new HttpError(400, 'Hay un jugador que no está inscrito en esta categoría.');
-    if (!player.modalities.individual) {
-      throw new HttpError(400, `${player.name} no juega individual: no puede estar en un grupo.`);
-    }
-    return player;
-  });
+  const players = groupParticipants(tournament, playerIds);
 
   const { groups: next, touched } = playsGroupRounds(tournament)
     ? replaceRoundPlayers(groups, groupIndex, players)

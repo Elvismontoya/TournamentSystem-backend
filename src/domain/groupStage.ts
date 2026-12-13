@@ -978,6 +978,36 @@ export function replaceGroupPlayers<P extends Participant>(
   return { groups: next, touched: [...touched] };
 }
 
+/**
+ * Adds a group by hand, at the end (named after the last one), with these players (3-6):
+ * each is taken out of their group, if they had one. The groups that lose players must keep
+ * at least MIN_GROUP_SIZE; returns their indexes (their matches changed) or, if one would be
+ * left too small, its name and the players it would keep.
+ */
+export function addGroup<P extends Participant>(
+  groups: Group<P>[],
+  players: P[],
+): { groups: Group<P>[]; touched: number[] } | { tooSmall: { name: string; size: number } } {
+  const next = groups.map((group): Group<P> => ({ ...group, players: [...group.players] }));
+  const touched = new Set<number>();
+  for (const player of players) {
+    const origin = locatePlayer(next, player);
+    if (!origin) continue; // came from "sin grupo"
+    next[origin.groupIndex].players.splice(origin.position, 1);
+    touched.add(origin.groupIndex);
+  }
+  for (const index of touched) {
+    const group = next[index];
+    if (group.players.length < MIN_GROUP_SIZE) {
+      return { tooSmall: { name: group.name, size: group.players.length } };
+    }
+    // Their players changed: a tie order drawn by hand no longer applies.
+    delete group.tieOrder;
+  }
+  next.push({ name: String(next.length + 1), players });
+  return { groups: next, touched: [...touched] };
+}
+
 /** Number of finished matches in a group. */
 export function countFinished(
   group: Group<Participant>,

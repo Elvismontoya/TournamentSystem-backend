@@ -333,6 +333,14 @@ export const setGroupPlayers: RequestHandler = (request, response) => {
   );
 };
 
+export const addGroup: RequestHandler = (request, response) => {
+  const { playerIds } = body(request);
+  if (!Array.isArray(playerIds) || !playerIds.every((value) => typeof value === 'string')) {
+    throw new HttpError(400, '«playerIds» debe ser una lista de ids.');
+  }
+  response.status(201).json(service.addGroupByHand(id(request), category(request), playerIds));
+};
+
 export const setTieOrder: RequestHandler = (request, response) => {
   const { playerIds } = body(request);
   if (!Array.isArray(playerIds) || !playerIds.every((value) => typeof value === 'string')) {
