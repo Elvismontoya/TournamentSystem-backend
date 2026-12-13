@@ -6,10 +6,12 @@
 // a header row is read as "name, delegation, ranking". DB and DX hold the player's doubles and
 // mixed doubles label ("DM1", "DX2": see domain/pairs.ts) and TEAM the player's team code (the
 // teammates share it: see domain/teams.ts); a row without an X in IND and without DB, DX nor
-// TEAM plays nothing and is skipped. Pure functions.
+// TEAM plays nothing and is skipped. Other lists (the clubs' own) say "NOMBRE Y APELLIDO",
+// put the category's name or a 0 (not signed up) under U11 … LIBRE, have numbered rows still
+// empty and a legend at the bottom (BYE…): those rows are left out. Pure functions.
 
 import { pairLabelOf } from './pairs.ts';
-import { delegationCodeOf, type Gender, type NewPlayer } from './players.ts';
+import { delegationCodeOf, nameKey, type Gender, type NewPlayer } from './players.ts';
 import { teamLabelOf } from './teams.ts';
 
 type Column =
@@ -25,10 +27,23 @@ type Column =
   | 'category'
   | 'ranking';
 
+/**
+ * Headers of a column with the whole name: it wins over a lone "NOMBRE" (some lists have one
+ * at the end, with notes).
+ */
+const FULL_NAME_HEADERS = new Set([
+  'nombreyapellido',
+  'nombreyapellidos',
+  'nombresyapellidos',
+  'apellidoynombre',
+  'apellidosynombre',
+  'apellidosynombres',
+]);
+
 /** Header texts (lowercase, without accents, spaces or symbols) for each column. */
 const HEADERS: Record<Column, string[]> = {
   bib: ['number', 'numero', 'nr', 'no', 'num', 'dorsal'],
-  name: ['nombre', 'nombres', 'jugador', 'name', 'nombrecompleto'],
+  name: ['nombre', 'nombres', 'jugador', 'name', 'nombrecompleto', ...FULL_NAME_HEADERS],
   delegation: ['liga', 'delegacion', 'club', 'equipodelegacion'],
   code: ['codigo', 'cod', 'code'],
   gender: ['genero', 'sexo', 'rama', 'gender'],
@@ -103,6 +118,19 @@ function genderOf(text: string): Gender | null | 'invalid' {
 /** An IND cell: empty = doesn't play individual; anything else ("X", "x") = plays. */
 const marked = (text: string) => text.trim() !== '';
 
+/** A category cell: an X or the category's name signs up; empty or a 0 doesn't. */
+const signedUpIn = (text: string) => marked(text) && text.trim() !== '0';
+
+/**
+ * The league's code as written, or null when the cell only repeats the league's name and that
+ * name has spaces or signs, so it is no code ("Elites de oriente Rionegro"): the league keeps
+ * its name, without a code. A single word too long ("ANGELÓPOLIS") still is one, to replace.
+ */
+function codeOf(code: string, delegation: string): string | null {
+  if (nameKey(code) === nameKey(delegation) && /[^\p{L}\p{N}]/u.test(code)) return null;
+  return delegationCodeOf(code);
+}
+
 export interface PlayerRowsResult {
   /** Players of individual, doubles, mixed doubles or teams (their `modalities` say which). */
   players: NewPlayer[];
@@ -129,16 +157,21 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
     columns.delegation = 1;
     columns.ranking = 2;
   } else {
+    let fullName: number | undefined;
     rows[headerIndex]?.forEach((cell, index) => {
       const column = columnOf(cell);
       if (column && columns[column] === undefined) columns[column] = index;
+      if (fullName === undefined && FULL_NAME_HEADERS.has(key(cell))) fullName = index;
       if (SIGN_UP_HEADERS.has(key(cell))) {
         signUpColumns.push({ index, category: categoryName(cell) ?? cell });
       }
     });
+    if (fullName !== undefined) columns.name = fullName;
   }
-  // Without an IND column (a plain list), everyone plays individual.
+  // Without an IND column (a plain list), everyone plays individual; but when the list has
+  // category columns, only who has a category (signed up for one, or a CATEG).
   const hasIndividual = columns.individual !== undefined;
+  const byCategoryColumns = !hasIndividual && signUpColumns.length > 0;
 
   const players: NewPlayer[] = [];
   const errors: string[] = [];
@@ -152,17 +185,26 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
       return at === undefined ? '' : (row[at] ?? '').trim();
     };
     if (row.every((value) => value.trim() === '')) return;
-    const individual = !hasIndividual || marked(cell('individual'));
+    // Categories signed up for (an X, or their name); the own one (CATEG) goes first.
+    const signedUp = signUpColumns
+      .filter(({ index: at }) => signedUpIn(row[at] ?? ''))
+      .map(({ category }) => category);
     const doubles = pairLabelOf(cell('doubles'));
     const mixed = pairLabelOf(cell('mixed'));
     const team = teamLabelOf(cell('team'));
+    const name = cell('name');
+    const signsUp = signedUp.length > 0 || doubles !== null || mixed !== null || team !== null;
+    // Not a player: a numbered row still empty, or the legend at the bottom (BYE…).
+    if ((name === '' && !signsUp) || key(name) === 'bye') return;
+    const individual = byCategoryColumns
+      ? signedUp.length > 0 || cell('category') !== ''
+      : !hasIndividual || marked(cell('individual'));
     if (!individual && doubles === null && mixed === null && team === null) {
       skipped++;
       return;
     }
     const where = `Fila ${String(index + 1)}`;
 
-    const name = cell('name');
     if (name === '') {
       errors.push(`${where}: falta el nombre.`);
       return;
@@ -193,16 +235,14 @@ export function readPlayerRows(rows: string[][]): PlayerRowsResult {
       return;
     }
 
-    // Categories marked with an X; the own one (CATEG) is the first, or the first marked.
-    const signedUp = signUpColumns
-      .filter(({ index: at }) => marked(row[at] ?? ''))
-      .map(({ category }) => category);
+    // The own category: CATEG, or the first signed up for.
     const category = categoryName(cell('category')) ?? signedUp.at(0) ?? null;
+    // The code is the league's short name: also used as the name when the league is empty.
+    const delegation = cell('delegation') || cell('code');
     players.push({
       name,
-      // The code is the league's short name: also used as the name when the league is empty.
-      delegation: cell('delegation') || cell('code'),
-      delegationCode: delegationCodeOf(cell('code')),
+      delegation,
+      delegationCode: codeOf(cell('code'), delegation),
       ranking: rankingText === '' ? null : Number(rankingText),
       ...(bib === undefined ? {} : { bib }),
       gender,
