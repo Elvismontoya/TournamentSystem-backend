@@ -409,6 +409,16 @@ describe('Esquema y mantenimiento', () => {
     assert.deepEqual(await migrate(migrationClient(db)), [], 'una base al día no cambia');
   });
 
+  it('el código de una liga admite hasta 20 caracteres (migración 14), no 10', async () => {
+    const checks = await rows<{ definition: string }>(
+      `SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+        WHERE conrelid = 'delegaciones'::regclass AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%codigo%'`,
+    );
+    assert.equal(checks.length, 1);
+    assert.match(checks[0].definition, /BETWEEN 1 AND 20|<= 20/);
+  });
+
   it('la migración 3 (modalidades) conserva los torneos que ya existían', async () => {
     const old = pgliteDatabase(new PGlite());
     const query = <Row = Json>(text: string, params?: unknown[]) =>
@@ -480,7 +490,10 @@ describe('Esquema y mantenimiento', () => {
         [men, group, luis, juan],
       );
 
-      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      assert.deepEqual(
+        await migrate(migrationClient(old)),
+        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+      );
       // Migration 13: the categories are named U11, U13…; Mayores stays.
       assert.deepEqual(
         (await query<{ nombre: string }>('SELECT nombre FROM categorias ORDER BY orden')).map(

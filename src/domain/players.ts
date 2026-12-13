@@ -230,7 +230,7 @@ export function nextFreeBib(players: Player[], taken: number[] = []): number {
 }
 
 /** Longest delegation code. */
-export const MAX_CODE_LENGTH = 10;
+export const MAX_CODE_LENGTH = 20;
 
 /** A delegation code as stored: trimmed and uppercase; null when empty. */
 export function delegationCodeOf(text: string | null | undefined): string | null {

@@ -332,6 +332,43 @@ describe('API del torneo', () => {
     assert.equal((await call('DELETE', `/participantes/${newcomer.id}`)).status, 404);
   });
 
+  it('el código de liga es de hasta 20, y borrado a un jugador se le quita a toda su liga', async () => {
+    const add = (name: string, delegationCode: string) =>
+      call('POST', '/participantes', {
+        name,
+        delegation: 'Club Sur',
+        delegationCode,
+        ranking: null,
+        gender: 'M',
+      });
+    const tooLong = await add('Largo Sur', 'A'.repeat(21));
+    assert.equal(tooLong.status, 400);
+    const first = (await add('Uno Sur', 'B'.repeat(20))).data.added as { id: string };
+    const second = (await add('Dos Sur', '')).data.added as { id: string };
+    const codes = async () =>
+      ((await call('GET', '')).data as unknown as View).players
+        .filter((player) => player.id === first.id || player.id === second.id)
+        .map((player) => (player as unknown as { delegationCode: string | null }).delegationCode);
+    // The second one joins the league with its code.
+    assert.deepEqual(await codes(), ['B'.repeat(20), 'B'.repeat(20)]);
+
+    // Left out, the code stays; emptied on purpose, the whole league loses it.
+    const edit = (delegationCode?: string | null) =>
+      call('PUT', `/participantes/${second.id}`, {
+        name: 'Dos Sur',
+        delegation: 'Club Sur',
+        ranking: null,
+        bib: 500,
+        ...(delegationCode === undefined ? {} : { delegationCode }),
+      });
+    assert.equal((await edit()).status, 200);
+    assert.deepEqual(await codes(), ['B'.repeat(20), 'B'.repeat(20)]);
+    assert.equal((await edit(null)).status, 200);
+    assert.deepEqual(await codes(), [null, null]);
+
+    for (const { id } of [first, second]) await call('DELETE', `/participantes/${id}`);
+  });
+
   it('no deja sortear las llaves mientras haya grupos sin terminar', async () => {
     const early = await call('POST', '/llaves/sorteo');
     assert.equal(early.status, 409);
@@ -864,28 +901,30 @@ describe('Crear torneo', () => {
 
   it('al importar, un código de liga no válido se reemplaza por el que escriba el organizador (o queda sin código)', async () => {
     const id = '/copa-sub-13-nandu-2';
+    // 22 letters: longer than a code (up to 20).
+    const long = 'MUNICIPIODEANGELOPOLIS';
     const rows = [
-      ['NOMBRE', 'CODIGO', 'GENERO', 'IND', 'CATEG'],
-      ['Lina Mora', 'ANGELÓPOLIS', 'F', 'X', 'SUB11'],
-      ['Sara Mora', 'ANGELÓPOLIS', 'F', 'X', 'SUB11'],
+      ['NOMBRE', 'LIGA', 'CODIGO', 'GENERO', 'IND', 'CATEG'],
+      ['Lina Mora', 'ANGELÓPOLIS', long, 'F', 'X', 'SUB11'],
+      ['Sara Mora', 'ANGELÓPOLIS', long, 'F', 'X', 'SUB11'],
     ];
     const url = `${id}/participantes/importar`;
     const preview = await request('POST', url, { rows, dryRun: true });
     assert.deepEqual(preview.data.errors, []);
-    assert.deepEqual(preview.data.badCodes, [{ code: 'ANGELÓPOLIS', count: 2, replacement: null }]);
+    assert.deepEqual(preview.data.badCodes, [{ code: long, count: 2, replacement: null }]);
     assert.deepEqual(preview.data.notices, [
-      '«ANGELÓPOLIS»: el código de liga es de hasta 10 letras o números; escribe uno en su lugar o se importa sin código (la liga conserva su nombre).',
+      `«${long}»: el código de liga es de hasta 20 letras o números; escribe uno en su lugar o se importa sin código (la liga conserva su nombre).`,
     ]);
     // A code written that isn't valid either blocks the import.
     const wrong = await request('POST', url, {
       rows,
       dryRun: true,
-      codeMap: { ANGELÓPOLIS: 'ANGEL POLIS' },
+      codeMap: { [long]: 'ANGEL POLIS' },
     });
     assert.deepEqual(wrong.data.errors, [
-      '«ANGEL POLIS» (en lugar de «ANGELÓPOLIS»): el código de liga es de hasta 10 letras o números.',
+      `«ANGEL POLIS» (en lugar de «${long}»): el código de liga es de hasta 20 letras o números.`,
     ]);
-    const imported = await request('POST', url, { rows, codeMap: { ANGELÓPOLIS: 'ang' } });
+    const imported = await request('POST', url, { rows, codeMap: { [long]: 'ang' } });
     assert.equal(imported.status, 201);
     const players = (
       imported.data.view as {

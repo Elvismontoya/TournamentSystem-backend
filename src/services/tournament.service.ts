@@ -795,14 +795,22 @@ function joinDelegation(
   };
 }
 
-/** A delegation has one name and one code: every player of it gets them. */
-function shareDelegation(players: Player[], { delegation, delegationCode }: Player): void {
+/**
+ * A delegation has one name and one code: every player of it gets them. An empty code leaves
+ * the others' as they are, unless `clearCode` (the code was removed on purpose): then the whole
+ * delegation is left without one.
+ */
+function shareDelegation(
+  players: Player[],
+  { delegation, delegationCode }: Player,
+  clearCode = false,
+): void {
   const key = nameKey(delegation);
   if (key === '') return;
   for (const player of players) {
     if (nameKey(player.delegation) !== key) continue;
     player.delegation = delegation;
-    if (delegationCode !== null) player.delegationCode = delegationCode;
+    if (delegationCode !== null || clearCode) player.delegationCode = delegationCode;
   }
 }
 
@@ -1049,7 +1057,12 @@ export function updatePlayer(
   });
   for (const { pair, category: pairCategory } of pairCategories) pair.category = pairCategory;
   if (team && teamCategory !== null) team.category = teamCategory;
-  shareDelegation(tournament.players, player);
+  // The code emptied on purpose (same delegation) is removed from all of it.
+  shareDelegation(
+    tournament.players,
+    player,
+    sameDelegation && entry.delegationCode !== undefined && code === null,
+  );
   // A team's name is its delegation's.
   if (team) nameTeams(tournament);
   tournament.players = sortByRanking(tournament.players);

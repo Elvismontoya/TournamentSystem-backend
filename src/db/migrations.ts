@@ -793,6 +793,13 @@ const U_CATEGORIES = `
 UPDATE categorias SET nombre = 'U' || edad_max WHERE codigo LIKE 'sub-%' AND edad_max IS NOT NULL;
 `;
 
+/** A league's code takes up to 20 letters ("INDEPENDIENTE" as its own code), not 10. */
+const LONGER_CODES = `
+ALTER TABLE delegaciones
+  DROP CONSTRAINT IF EXISTS delegaciones_codigo_check,
+  ADD CONSTRAINT delegaciones_codigo_check CHECK (char_length(codigo) BETWEEN 1 AND 20);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -811,6 +818,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 11, name: 'grupos sucesivos', sql: GROUP_ROUNDS },
   { version: 12, name: 'resumen de cada torneo', sql: TOURNAMENT_SUMMARY },
   { version: 13, name: 'categorías U11, U13…', sql: U_CATEGORIES },
+  { version: 14, name: 'códigos de liga de hasta 20', sql: LONGER_CODES },
 ];
 
 /** What the migrations need from the database. */
