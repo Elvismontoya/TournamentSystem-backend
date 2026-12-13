@@ -67,7 +67,7 @@ const NEW_TOURNAMENT = {
   sport: 'Tenis de mesa',
   format: 'Grupos + eliminación',
   modalities: ['Individual'],
-  categories: ['Sub 11'],
+  categories: ['U11'],
   divisions: ['Mixto'],
   startDate: '2026-12-05',
   endDate: null,
@@ -480,7 +480,14 @@ describe('Esquema y mantenimiento', () => {
         [men, group, luis, juan],
       );
 
-      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      assert.deepEqual(await migrate(migrationClient(old)), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      // Migration 13: the categories are named U11, U13…; Mayores stays.
+      assert.deepEqual(
+        (await query<{ nombre: string }>('SELECT nombre FROM categorias ORDER BY orden')).map(
+          (row) => row.nombre,
+        ),
+        ['U11', 'U13', 'U15', 'U19', 'U21', 'Mayores'],
+      );
       // Migrations 6 and 10: an existing tournament's encounters last the default 2 hours.
       const [lengths] = await query<{ minutos_encuentro: number }>(
         'SELECT minutos_encuentro FROM torneos WHERE id = $1',

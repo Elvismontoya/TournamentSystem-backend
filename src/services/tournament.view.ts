@@ -305,7 +305,7 @@ export interface GroupRoundsView {
  * ranking.
  */
 export interface CategoryView {
-  /** "Sub 19 · Femenino", "Dobles · Sub 15 · Masculino": the competition's key (in the routes). */
+  /** "U19 · Femenino", "Dobles · U15 · Masculino": the competition's key (in the routes). */
   name: string;
   /** "Individual", "Dobles" or "Dobles mixtos". */
   modality: PlayedModality;
@@ -361,7 +361,7 @@ export interface TournamentView {
   teams: Team[];
   /** Nr. a new player gets if none is given (Nr. are unique in the whole tournament). */
   nextBib: number;
-  /** One competition per category and division ("Sub 19 · Femenino"): they never mix. */
+  /** One competition per category and division ("U19 · Femenino"): they never mix. */
   categories: CategoryView[];
   /** The event's program, shared by every competition (days × time rows × tables). */
   program: Program;

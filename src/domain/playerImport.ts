@@ -1,8 +1,8 @@
 // Reads a player list from spreadsheet rows (Excel or CSV, already split into cells by the
 // frontend), as federations send them: columns are found by their header (NUMBER, NOMBRE,
 // LIGA, CODIGO, GENERO, TEAM, IND, DB, DX, CATEG, RANKING…), in any order. CATEG is the
-// player's own category (JUVENIL = Sub 15, PREJUVENIL = Sub 13); an X under SUB 11, SUB 13,
-// SUB 15, Sub 19, Sub 21 or Libre signs them up for that category too. A list without
+// player's own category (JUVENIL = U15, PREJUVENIL = U13); an X under SUB 11 … SUB 21 (or
+// U11 … U21) or Libre signs them up for that category too. A list without
 // a header row is read as "name, delegation, ranking". DB and DX hold the player's doubles and
 // mixed doubles label ("DM1", "DX2": see domain/pairs.ts) and TEAM the player's team code (the
 // teammates share it: see domain/teams.ts); a row without an X in IND and without DB, DX nor
@@ -58,28 +58,34 @@ function columnOf(header: string): Column | null {
   return null;
 }
 
-/** Age categories offered today (they will come from the Categoría table). */
+/** Ages of the categories offered today ("U11"… in the catalog). */
+const AGES = ['11', '13', '15', '19', '21'];
+
+/**
+ * Age categories offered today (they will come from the Categoría table). The federation's
+ * lists still say "SUB 11": it and "U11" are the same category.
+ */
 const CATEGORY_NAMES: Record<string, string> = {
-  sub11: 'Sub 11',
-  sub13: 'Sub 13',
-  sub15: 'Sub 15',
-  sub19: 'Sub 19',
-  sub21: 'Sub 21',
+  ...Object.fromEntries(AGES.flatMap((age) => [`sub${age}`, `u${age}`].map((k) => [k, `U${age}`]))),
   mayores: 'Mayores',
   libre: 'Mayores',
   mayoreslibre: 'Mayores',
   // The federation's names in CATEG.
-  prejuvenil: 'Sub 13',
-  juvenil: 'Sub 15',
+  prejuvenil: 'U13',
+  juvenil: 'U15',
 };
 
 /**
  * Headers of the columns marking (with an X) the categories a player signs up for:
- * SUB 11, SUB 13, SUB 15, Sub 19, Sub 21 and Libre (Mayores).
+ * SUB 11 … SUB 21 (or U11 … U21) and Libre (Mayores).
  */
-const SIGN_UP_HEADERS = new Set(['sub11', 'sub13', 'sub15', 'sub19', 'sub21', 'libre', 'mayores']);
+const SIGN_UP_HEADERS = new Set([
+  ...AGES.flatMap((age) => [`sub${age}`, `u${age}`]),
+  'libre',
+  'mayores',
+]);
 
-/** "SUB11", "sub-11", "Sub 11" → "Sub 11"; anything not in the catalog is kept as written. */
+/** "SUB11", "sub-11", "Sub 11", "U-11" → "U11"; anything not in the catalog is kept as written. */
 export function categoryName(text: string): string | null {
   const trimmed = text.trim();
   if (trimmed === '') return null;
@@ -116,7 +122,7 @@ export interface PlayerRowsResult {
 export function readPlayerRows(rows: string[][]): PlayerRowsResult {
   const headerIndex = rows.findIndex((row) => row.some((cell) => columnOf(cell) === 'name'));
   const columns: Partial<Record<Column, number>> = {};
-  // Columns of the categories signed up for (X under SUB 15, Sub 19…).
+  // Columns of the categories signed up for (X under SUB 15, U19…).
   const signUpColumns: { index: number; category: string }[] = [];
   if (headerIndex === -1) {
     columns.name = 0;

@@ -4,7 +4,7 @@
 // into the Tournament. Saving: the Tournament is turned into rows again (rowsOf), compared with
 // the rows it had when read, and only the difference is written: rows gone are deleted, new
 // ones inserted, changed ones updated, one statement per table. Each row keeps its uuid while
-// its natural key stays (the 2nd group of «Sub 13 · Femenino», its 3rd match…): `ids`.
+// its natural key stays (the 2nd group of «U13 · Femenino», its 3rd match…): `ids`.
 //
 // What is derived is stored as a copy, recomputed here on every save: the sides, state and
 // winner of each match and its Match ID, and the tournament's summary (matches played, over or

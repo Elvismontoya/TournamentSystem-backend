@@ -948,7 +948,7 @@ function requirePlayer(tournament: Tournament, playerId: string): Player {
 }
 
 /**
- * A group the player is in, in any of their competitions' draws ("Grupo 3 de Sub 15 ·
+ * A group the player is in, in any of their competitions' draws ("Grupo 3 de U15 ·
  * Femenino"), or null.
  */
 function groupOf(tournament: Tournament, player: Player): { group: string; key: string } | null {
@@ -1502,7 +1502,7 @@ function reportBadCodes(
 }
 
 /**
- * How old a category of the sport is, by its place in the catalog (Sub 11 = 0 … Mayores): a
+ * How old a category of the sport is, by its place in the catalog (U11 = 0 … Mayores): a
  * category outside it counts as the oldest, so it never blocks anyone.
  */
 function categoryAge(sport: string): (category: string) => number {

@@ -274,7 +274,7 @@ function codeMapOf(value: unknown): service.CodeMap {
   return value;
 }
 
-/** { "JUVENIL": "Sub 19", "PREJUVENIL": null } — file category → tournament category or null. */
+/** { "JUVENIL": "U19", "PREJUVENIL": null } — file category → tournament category or null. */
 function categoryMapOf(value: unknown): service.CategoryMap {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) {

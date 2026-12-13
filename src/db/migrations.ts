@@ -139,7 +139,7 @@ CREATE TABLE torneo_modalidades (
   PRIMARY KEY (torneo_id, modalidad_id)
 );
 
--- Each category × division of the tournament ("Sub 19 · Femenino"): it has its own draw.
+-- Each category × division of the tournament ("U19 · Femenino"): it has its own draw.
 CREATE TABLE competencias (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   torneo_id    uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
@@ -785,6 +785,14 @@ ALTER TABLE torneos
   ADD COLUMN terminado boolean;
 `;
 
+/**
+ * The age categories are named the international way: "U11", "U13"… instead of "Sub 11".
+ * Tournaments point at the catalog's ids, so every one, old ones included, shows the new names.
+ */
+const U_CATEGORIES = `
+UPDATE categorias SET nombre = 'U' || edad_max WHERE codigo LIKE 'sub-%' AND edad_max IS NOT NULL;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -802,6 +810,7 @@ export const MIGRATIONS: Migration[] = [
   },
   { version: 11, name: 'grupos sucesivos', sql: GROUP_ROUNDS },
   { version: 12, name: 'resumen de cada torneo', sql: TOURNAMENT_SUMMARY },
+  { version: 13, name: 'categorías U11, U13…', sql: U_CATEGORIES },
 ];
 
 /** What the migrations need from the database. */

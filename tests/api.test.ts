@@ -345,7 +345,7 @@ describe('Configuración del torneo', () => {
     sport: 'Tenis de mesa',
     format: 'Grupos + eliminación',
     modalities: ['Individual'],
-    categories: ['Mayores', 'Sub 13'],
+    categories: ['Mayores', 'U13'],
     startDate: '2026-11-20',
     endDate: '2026-11-21',
     location: 'Coliseo Norte',
@@ -370,7 +370,7 @@ describe('Configuración del torneo', () => {
     const noCategory = await call('PUT', '/configuracion', { ...settings, categories: [] });
     assert.equal(noCategory.status, 400);
     // Its only category has players: it can't be taken out.
-    const removed = await call('PUT', '/configuracion', { ...settings, categories: ['Sub 13'] });
+    const removed = await call('PUT', '/configuracion', { ...settings, categories: ['U13'] });
     assert.equal(removed.status, 409);
     const noStart = await call('PUT', '/configuracion', { ...settings, startDate: null });
     assert.equal(noStart.status, 400);
@@ -615,7 +615,7 @@ describe('Crear torneo', () => {
     sport: 'Tenis de mesa',
     format: 'Grupos + eliminación',
     modalities: ['Individual'],
-    categories: ['Sub 11', 'Sub 13'],
+    categories: ['U11', 'U13'],
     divisions: ['Mixto'],
     startDate: '2026-12-05',
     endDate: null,
@@ -672,7 +672,7 @@ describe('Crear torneo', () => {
     assert.equal(view.settings.gamePoints, 11);
     assert.equal(view.settings.winMargin, 2);
     assert.deepEqual(view.players, []);
-    assert.deepEqual(view.settings.categories, ['Sub 11', 'Sub 13']);
+    assert.deepEqual(view.settings.categories, ['U11', 'U13']);
     assert.equal(view.settings.scoring, 'sets');
     assert.equal(view.settings.qualifiersPerGroup, 1);
 
@@ -688,8 +688,8 @@ describe('Crear torneo', () => {
     assert.deepEqual(listed.divisions, ['Mixto']);
   });
 
-  const sub11 = `/categorias/${encodeURIComponent('Sub 11 · Mixto')}`;
-  const sub13 = `/categorias/${encodeURIComponent('Sub 13 · Mixto')}`;
+  const sub11 = `/categorias/${encodeURIComponent('U11 · Mixto')}`;
+  const sub13 = `/categorias/${encodeURIComponent('U13 · Mixto')}`;
   interface CategoryData {
     name: string;
     registered: number;
@@ -707,7 +707,7 @@ describe('Crear torneo', () => {
         name,
         delegation: 'Club',
         ranking: null,
-        category: 'Sub 11',
+        category: 'U11',
       });
     }
     await request('POST', `${id}${sub11}/grupos/sorteo`, { groupSize: 3 });
@@ -718,7 +718,7 @@ describe('Crear torneo', () => {
     assert.equal(tooMany.status, 400);
     await request('PUT', `${path}/marcador`, { side: 0, value: 3 });
     const { data } = await request('PUT', `${path}/marcador`, { side: 1, value: 1 });
-    const match = categoryOf(data, 'Sub 11 · Mixto')?.groupStage?.groups.at(0)?.matches.at(0);
+    const match = categoryOf(data, 'U11 · Mixto')?.groupStage?.groups.at(0)?.matches.at(0);
     assert.equal(match?.summary.finished, true);
   });
 
@@ -736,16 +736,16 @@ describe('Crear torneo', () => {
         name,
         delegation: 'Club',
         ranking: null,
-        category: 'Sub 13',
+        category: 'U13',
       });
     }
     const { data } = await request('POST', `${id}${sub13}/grupos/sorteo`, { groupSize: 3 });
-    const sub13Names = categoryOf(data, 'Sub 13 · Mixto')?.groupStage?.groups.flatMap((group) =>
+    const sub13Names = categoryOf(data, 'U13 · Mixto')?.groupStage?.groups.flatMap((group) =>
       group.players.map((player) => player.name),
     );
     assert.deepEqual(sub13Names?.toSorted(), ['Dani', 'Eva', 'Fer']);
-    // Sub 11 keeps its own draw and its result.
-    const sub11Names = categoryOf(data, 'Sub 11 · Mixto')?.groupStage?.groups.flatMap((group) =>
+    // U11 keeps its own draw and its result.
+    const sub11Names = categoryOf(data, 'U11 · Mixto')?.groupStage?.groups.flatMap((group) =>
       group.players.map((player) => player.name),
     );
     assert.deepEqual(sub11Names?.toSorted(), ['Ana', 'Bea', 'Caro']);
@@ -765,19 +765,19 @@ describe('Crear torneo', () => {
       ['3', 'Iris', 'JERICÓ', 'F', 'X', 'SUB11'],
     ];
     const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
-    // "SUB11" is "Sub 11" and PREJUVENIL "Sub 13", both the tournament's; JUVENIL is "Sub 15",
+    // "SUB11" is "U11" and PREJUVENIL "U13", both the tournament's; JUVENIL is "U15",
     // which it doesn't have: it still needs a decision.
     assert.equal((preview.data.errors as string[]).length, 1);
     const imported = await request('POST', `${id}/participantes/importar`, {
       rows,
-      categoryMap: { 'Sub 15': null },
+      categoryMap: { U15: null },
     });
     assert.equal(imported.status, 201);
     const players = (imported.data.view as { players: { name: string; category: string }[] })
       .players;
     assert.deepEqual(players.map((player) => `${player.name}: ${player.category}`).toSorted(), [
-      'Gabi: Sub 13',
-      'Iris: Sub 11',
+      'Gabi: U13',
+      'Iris: U11',
     ]);
   });
 
@@ -788,10 +788,10 @@ describe('Crear torneo', () => {
       ['Jose Ruiz', 'ANDES', 'M', 'X', 'SUB11', 'X', 'X', 'X'],
     ];
     const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
-    // Sub 15 isn't one of the tournament's categories: that X is ignored, with a notice.
+    // U15 isn't one of the tournament's categories: that X is ignored, with a notice.
     assert.deepEqual(preview.data.errors, []);
     assert.deepEqual(preview.data.notices, [
-      'Sub 15: no es categoría de este torneo; esas X no se tienen en cuenta.',
+      'U15: no es categoría de este torneo; esas X no se tienen en cuenta.',
     ]);
     const imported = await request('POST', `${id}/participantes/importar`, { rows });
     assert.equal(imported.status, 201);
@@ -801,8 +801,8 @@ describe('Crear torneo', () => {
     };
     const jose = view.players.find((player) => player.name === 'Jose Ruiz');
     assert.ok(jose);
-    assert.equal(jose.category, 'Sub 11');
-    assert.deepEqual(jose.categories, ['Sub 11', 'Sub 13']);
+    assert.equal(jose.category, 'U11');
+    assert.deepEqual(jose.categories, ['U11', 'U13']);
     // He plays in both competitions (the tournament is mixed): one more in each.
     const before = preview.data as { players: unknown[] };
     assert.equal(before.players.length, 1);
@@ -810,15 +810,15 @@ describe('Crear torneo', () => {
       (imported.data.view as { categories: { name: string; registered: number }[] }).categories
         .filter((competition) => competition.name === key)
         .map((competition) => competition.registered);
-    assert.deepEqual(names('Sub 11 · Mixto'), [2]);
-    assert.deepEqual(names('Sub 13 · Mixto'), [2]);
+    assert.deepEqual(names('U11 · Mixto'), [2]);
+    assert.deepEqual(names('U13 · Mixto'), [2]);
   });
 
   it('al importar, la X en una categoría menor a la propia no inscribe al jugador ahí', async () => {
     const id = '/copa-sub-13-nandu-2';
     const rows = [
       ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13'],
-      // PREJUVENIL is Sub 13: the X under SUB 11 is playing down.
+      // PREJUVENIL is U13: the X under SUB 11 is playing down.
       ['Tomás Vélez', 'ANDES', 'M', 'X', 'PREJUVENIL', 'X', 'X'],
     ];
     const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
@@ -829,13 +829,13 @@ describe('Crear torneo', () => {
     const players = preview.data.players as { category: string; categories: string[] }[];
     assert.deepEqual(
       players.map(({ category, categories }) => [category, categories]),
-      [['Sub 13', ['Sub 13']]],
+      [['U13', ['U13']]],
     );
   });
 
   it('al volver a subir el archivo, a los ya inscritos se les suman las categorías nuevas', async () => {
     const id = '/copa-sub-13-nandu-2';
-    // Iris (Sub 11) was imported with no other category; now she also has an X in SUB 13.
+    // Iris (U11) was imported with no other category; now she also has an X in SUB 13.
     const rows = [
       ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13'],
       ['Iris', 'JERICÓ', 'F', 'X', 'SUB11', 'X', 'X'],
@@ -850,16 +850,13 @@ describe('Crear torneo', () => {
         name,
         add,
       ]),
-      [['Iris', ['Sub 13']]],
+      [['Iris', ['U13']]],
     );
     const imported = await request('POST', `${id}/participantes/importar`, { rows });
     assert.equal(imported.status, 201);
     const players = (imported.data.view as { players: { name: string; categories: string[] }[] })
       .players;
-    assert.deepEqual(players.find((player) => player.name === 'Iris')?.categories, [
-      'Sub 11',
-      'Sub 13',
-    ]);
+    assert.deepEqual(players.find((player) => player.name === 'Iris')?.categories, ['U11', 'U13']);
     // Nothing new at all: nothing to import.
     const again = await request('POST', `${id}/participantes/importar`, { rows });
     assert.equal(again.status, 400);
@@ -903,14 +900,14 @@ describe('Crear torneo', () => {
 
   it('con un grupo único no hay llaves: la tabla del grupo es el resultado final', async () => {
     const id = '/copa-sub-13-nandu';
-    // Sub 11 has a single group of 3 (match 0 already 3-1): play the other two.
+    // U11 has a single group of 3 (match 0 already 3-1): play the other two.
     for (const match of [1, 2]) {
       const path = `${id}${sub11}/grupos/0/partidos/${String(match)}/marcador`;
       await request('PUT', path, { side: 0, value: 3 });
       await request('PUT', path, { side: 1, value: 0 });
     }
     const { data } = await request('GET', id);
-    const sub11View = categoryOf(data, 'Sub 11 · Mixto') as CategoryData & {
+    const sub11View = categoryOf(data, 'U11 · Mixto') as CategoryData & {
       finished: boolean;
       singleGroup: boolean;
       champion: { name: string } | null;
@@ -939,12 +936,12 @@ describe('Crear torneo', () => {
         name,
         delegation: 'Club',
         ranking: null,
-        category: 'Sub 11',
+        category: 'U11',
       });
     }
     const drawn = await request('POST', `${id}${sub11}/grupos/sorteo`, { groupSize: 3 });
     const players = (
-      categoryOf(drawn.data, 'Sub 11 · Mixto')?.groupStage?.groups[0]?.players as unknown as {
+      categoryOf(drawn.data, 'U11 · Mixto')?.groupStage?.groups[0]?.players as unknown as {
         id: string;
       }[]
     ).map((player) => player.id);
@@ -970,7 +967,7 @@ describe('Crear torneo', () => {
       table: { ties: { decidedBy: string }[] };
     };
     const groupOf = (view: Record<string, unknown>) =>
-      categoryOf(view, 'Sub 11 · Mixto')?.groupStage?.groups[0] as unknown as TieGroup;
+      categoryOf(view, 'U11 · Mixto')?.groupStage?.groups[0] as unknown as TieGroup;
     assert.equal(groupOf(data).table.ties[0]?.decidedBy, 'unresolved');
 
     // Only those exact players, all of them.
@@ -1000,13 +997,13 @@ describe('Crear torneo', () => {
     const created = await request('POST', '', {
       ...wizard,
       name: 'Copa por ramas',
-      categories: ['Sub 13'],
+      categories: ['U13'],
       divisions: ['Masculino', 'Femenino'],
     });
     const id = `/${String(created.data.id)}`;
     assert.deepEqual(
       (created.data.categories as CategoryData[]).map((competition) => competition.name),
-      ['Sub 13 · Masculino', 'Sub 13 · Femenino'],
+      ['U13 · Masculino', 'U13 · Femenino'],
     );
     // Without a gender there is no division to play in.
     const noGender = await request('POST', `${id}/participantes`, {
@@ -1030,19 +1027,19 @@ describe('Crear torneo', () => {
         ranking: null,
       });
     }
-    const women = `/categorias/${encodeURIComponent('Sub 13 · Femenino')}`;
+    const women = `/categorias/${encodeURIComponent('U13 · Femenino')}`;
     const { data } = await request('POST', `${id}${women}/grupos/sorteo`, { groupSize: 3 });
-    const names = categoryOf(data, 'Sub 13 · Femenino')?.groupStage?.groups.flatMap((group) =>
+    const names = categoryOf(data, 'U13 · Femenino')?.groupStage?.groups.flatMap((group) =>
       group.players.map((player) => player.name),
     );
     assert.deepEqual(names?.toSorted(), ['Ana', 'Bea', 'Caro']);
-    assert.equal(categoryOf(data, 'Sub 13 · Masculino')?.registered, 3);
+    assert.equal(categoryOf(data, 'U13 · Masculino')?.registered, 3);
 
     // Two divisions with a draw can't become one mixed draw.
     const merged = await request('PUT', `${id}/configuracion`, {
       ...wizard,
       name: 'Copa por ramas',
-      categories: ['Sub 13'],
+      categories: ['U13'],
       divisions: ['Mixto'],
     });
     assert.equal(merged.status, 409);
@@ -1052,7 +1049,7 @@ describe('Crear torneo', () => {
     const settings = {
       ...wizard,
       name: 'Copa masculina',
-      categories: ['Sub 13'],
+      categories: ['U13'],
       divisions: ['Masculino'],
     };
     const created = await request('POST', '', settings);
@@ -1065,13 +1062,13 @@ describe('Crear torneo', () => {
         ranking: null,
       });
     }
-    const men = `/categorias/${encodeURIComponent('Sub 13 · Masculino')}`;
+    const men = `/categorias/${encodeURIComponent('U13 · Masculino')}`;
     const drawn = await request('POST', `${id}${men}/grupos/sorteo`, { groupSize: 3 });
     const groupsOf = (view: Record<string, unknown>, key: string) =>
       categoryOf(view, key)?.groupStage?.groups.map((group) =>
         group.players.map((player) => player.name),
       );
-    const before = groupsOf(drawn.data, 'Sub 13 · Masculino');
+    const before = groupsOf(drawn.data, 'U13 · Masculino');
     assert.ok(before);
 
     const mixed = await request('PUT', `${id}/configuracion`, {
@@ -1081,14 +1078,14 @@ describe('Crear torneo', () => {
     assert.equal(mixed.status, 200);
     assert.deepEqual(
       (mixed.data.categories as CategoryData[]).map((competition) => competition.name),
-      ['Sub 13 · Mixto'],
+      ['U13 · Mixto'],
     );
-    assert.deepEqual(groupsOf(mixed.data, 'Sub 13 · Mixto'), before);
+    assert.deepEqual(groupsOf(mixed.data, 'U13 · Mixto'), before);
 
     // And back: every player is a man, so the draw moves to Masculino again.
     const back = await request('PUT', `${id}/configuracion`, settings);
     assert.equal(back.status, 200);
-    assert.deepEqual(groupsOf(back.data, 'Sub 13 · Masculino'), before);
+    assert.deepEqual(groupsOf(back.data, 'U13 · Masculino'), before);
 
     // Femenino would leave these men without a competition: refused.
     await request('PUT', `${id}/configuracion`, { ...settings, divisions: ['Mixto'] });
@@ -1103,13 +1100,13 @@ describe('Crear torneo', () => {
     const created = await request('POST', '', {
       ...wizard,
       name: 'Copa programada',
-      categories: ['Sub 11'],
+      categories: ['U11'],
     });
     const id = `/${String(created.data.id)}`;
     for (const name of ['Ana', 'Bea', 'Caro']) {
       await request('POST', `${id}/participantes`, { name, delegation: 'Club', ranking: null });
     }
-    const stage = `${id}/categorias/${encodeURIComponent('Sub 11 · Mixto')}`;
+    const stage = `${id}/categorias/${encodeURIComponent('U11 · Mixto')}`;
     await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
     const first = { phase: 'groups', groupIndex: 0, matchIndex: 0 };
     interface ScheduledGroup {
@@ -1118,7 +1115,7 @@ describe('Crear torneo', () => {
       }[];
     }
     const groupOf = (view: Record<string, unknown>) =>
-      categoryOf(view, 'Sub 11 · Mixto')?.groupStage?.groups[0] as unknown as ScheduledGroup;
+      categoryOf(view, 'U11 · Mixto')?.groupStage?.groups[0] as unknown as ScheduledGroup;
 
     const saved = await request('PUT', `${stage}/programacion`, {
       ...first,
@@ -1188,7 +1185,7 @@ describe('Crear torneo', () => {
           start: '08:00',
           end: '10:00',
           pause: null,
-          cells: { '3': { kind: 'group', competition: 'Sub 11 · Mixto', groupIndex: 0 } },
+          cells: { '3': { kind: 'group', competition: 'U11 · Mixto', groupIndex: 0 } },
         },
         { id: 'r2', start: '10:00', end: '11:00', pause: 'ALMUERZO', cells: {} },
       ],
@@ -1203,7 +1200,7 @@ describe('Crear torneo', () => {
       table: 3,
       fromProgram: true,
     });
-    assert.deepEqual(programmed.data.eventCodes, { 'Sub 11 · Mixto': 'IM' });
+    assert.deepEqual(programmed.data.eventCodes, { 'U11 · Mixto': 'IM' });
     assert.equal((programmed.data.program as { days: unknown[] }).days.length, 1);
     // Without the lengths, the defaults (an encounter of Equipos, 2 hours).
     assert.deepEqual((programmed.data.program as { minutes: unknown }).minutes, {
@@ -1250,7 +1247,7 @@ describe('Crear torneo', () => {
           end: '11:30',
           pause: null,
           cells: {
-            '4': { kind: 'match', competition: 'Sub 11 · Mixto', groupIndex: 0, matchIndex: 2 },
+            '4': { kind: 'match', competition: 'U11 · Mixto', groupIndex: 0, matchIndex: 2 },
           },
         },
       ],
@@ -1269,7 +1266,7 @@ describe('Crear torneo', () => {
         rows: [
           {
             ...day.rows[0],
-            cells: { '1': { kind: 'group', competition: 'Sub 13 · Mixto', groupIndex: 0 } },
+            cells: { '1': { kind: 'group', competition: 'U13 · Mixto', groupIndex: 0 } },
           },
         ],
       },
@@ -1277,9 +1274,9 @@ describe('Crear torneo', () => {
       { ...day, rows: [{ ...day.rows[0], start: '11:00' }] },
       // Only drawn groups and matches: there is one group of 3 (3 matches), a bracket of 2.
       ...[
-        { kind: 'group', competition: 'Sub 11 · Mixto', groupIndex: 1 },
-        { kind: 'match', competition: 'Sub 11 · Mixto', groupIndex: 0, matchIndex: 3 },
-        { kind: 'round', competition: 'Sub 11 · Mixto', players: 64 },
+        { kind: 'group', competition: 'U11 · Mixto', groupIndex: 1 },
+        { kind: 'match', competition: 'U11 · Mixto', groupIndex: 0, matchIndex: 3 },
+        { kind: 'round', competition: 'U11 · Mixto', players: 64 },
       ].map((cell) => ({ ...day, rows: [{ ...day.rows[0], cells: { '1': cell } }] })),
     ];
     for (const bad of wrong) {
@@ -1318,18 +1315,18 @@ describe('Crear torneo', () => {
     const created = await request('POST', '', {
       ...wizard,
       name: 'Copa con tarjetas',
-      categories: ['Sub 11'],
+      categories: ['U11'],
     });
     const id = `/${String(created.data.id)}`;
     for (const name of ['Ana', 'Bea', 'Caro']) {
       await request('POST', `${id}/participantes`, { name, delegation: 'Club', ranking: null });
     }
-    const stage = `${id}/categorias/${encodeURIComponent('Sub 11 · Mixto')}`;
+    const stage = `${id}/categorias/${encodeURIComponent('U11 · Mixto')}`;
     await request('POST', `${stage}/grupos/sorteo`, { groupSize: 3 });
     const match = { phase: 'groups', groupIndex: 0, matchIndex: 1 };
     const cardsOf = (view: Record<string, unknown>) =>
       (
-        categoryOf(view, 'Sub 11 · Mixto')?.groupStage?.groups[0] as unknown as {
+        categoryOf(view, 'U11 · Mixto')?.groupStage?.groups[0] as unknown as {
           matches: { cards: [{ card: string; reason: string | null }[], unknown[]] }[];
         }
       ).matches[1]?.cards;
@@ -1394,13 +1391,13 @@ describe('Crear torneo', () => {
       name: 'Juan',
       delegation: 'Club',
       ranking: null,
-      category: 'Sub 11',
+      category: 'U11',
     });
     await request('POST', `${id}${sub11}/grupos/sorteo`, { groupSize: 3 });
     const { status, data } = await request('DELETE', `${id}/participantes`);
     assert.equal(status, 200);
     assert.deepEqual(data.players, []);
-    assert.equal(categoryOf(data, 'Sub 11 · Mixto')?.groupStage, null);
+    assert.equal(categoryOf(data, 'U11 · Mixto')?.groupStage, null);
   });
 });
 describe('Sesión y dueño del torneo', () => {
@@ -1575,7 +1572,7 @@ describe('Topes por cuenta', () => {
         sport: 'Tenis de mesa',
         format: 'Grupos + eliminación',
         modalities: ['Individual'],
-        categories: ['Sub 13'],
+        categories: ['U13'],
         divisions: ['Mixto'],
         startDate: '2026-12-05',
         endDate: null,

@@ -699,7 +699,7 @@ describe('parejas', () => {
   const pair = (id: string, a: Player, b: Player): Pair => ({
     id,
     modality: 'Dobles',
-    category: 'Sub 15',
+    category: 'U15',
     label: null,
     members: [a, b],
   });
@@ -808,28 +808,28 @@ describe('parejas', () => {
       gender: 'F' | 'M' = 'M',
     ): LabeledPlayer<string> => ({ item: name, name, delegation, gender, category, label });
     const { pairs, warnings } = pairsFromLabels('Dobles', [
-      entry('A', 'JERICÓ', 'Sub 13', 'DM1'),
-      entry('B', 'Jericó', 'Sub 13', 'DM1'), // same delegation, written another way
-      entry('C', 'JERICÓ', 'Sub 13', 'DM2'), // alone in Sub 13…
-      entry('D', 'JERICÓ', 'Sub 15', 'DM2'), // …and its label alone in Sub 15
-      entry('E', 'AMAGÁ', 'Sub 13', 'DM1'),
-      entry('F', 'AMAGÁ', 'Sub 13', 'DM1'),
-      entry('G', 'AMAGÁ', 'Sub 13', 'DM1'), // three with one label
-      entry('H', 'VENECIA', 'Sub 13', 'DM1'),
-      entry('I', 'VENECIA', 'Sub 13', 'DM1', 'F'), // a man and a woman
-      entry('J', 'URRAO', 'Sub 13', 'DF1'),
-      entry('K', 'URRAO', 'Sub 13', 'DF1'), // two men with a women's label
+      entry('A', 'JERICÓ', 'U13', 'DM1'),
+      entry('B', 'Jericó', 'U13', 'DM1'), // same delegation, written another way
+      entry('C', 'JERICÓ', 'U13', 'DM2'), // alone in U13…
+      entry('D', 'JERICÓ', 'U15', 'DM2'), // …and its label alone in U15
+      entry('E', 'AMAGÁ', 'U13', 'DM1'),
+      entry('F', 'AMAGÁ', 'U13', 'DM1'),
+      entry('G', 'AMAGÁ', 'U13', 'DM1'), // three with one label
+      entry('H', 'VENECIA', 'U13', 'DM1'),
+      entry('I', 'VENECIA', 'U13', 'DM1', 'F'), // a man and a woman
+      entry('J', 'URRAO', 'U13', 'DF1'),
+      entry('K', 'URRAO', 'U13', 'DF1'), // two men with a women's label
     ]);
     assert.deepEqual(pairs, [
-      { category: 'Sub 13', label: 'DM1', members: ['A', 'B'] },
-      { category: 'Sub 13', label: 'DF1', members: ['J', 'K'] },
+      { category: 'U13', label: 'DM1', members: ['A', 'B'] },
+      { category: 'U13', label: 'DF1', members: ['J', 'K'] },
     ]);
     assert.deepEqual(warnings, [
-      'DM2 de JERICÓ (Sub 13): C no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en Sub 15 (D): si juegan juntos, arma la pareja a mano.',
-      'DM2 de JERICÓ (Sub 15): D no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en Sub 13 (C): si juegan juntos, arma la pareja a mano.',
-      'DM1 de AMAGÁ (Sub 13): 3 jugadores con la misma etiqueta (E, F, G); arma las parejas a mano.',
-      'DM1 de VENECIA (Sub 13): en dobles juegan dos hombres o dos mujeres (un hombre y una mujer juegan dobles mixtos); no se forma la pareja.',
-      'DF1 de URRAO (Sub 13): la etiqueta es de dobles femenino, pero J y K son hombres; se forma la pareja igual.',
+      'DM2 de JERICÓ (U13): C no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en U15 (D): si juegan juntos, arma la pareja a mano.',
+      'DM2 de JERICÓ (U15): D no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en U13 (C): si juegan juntos, arma la pareja a mano.',
+      'DM1 de AMAGÁ (U13): 3 jugadores con la misma etiqueta (E, F, G); arma las parejas a mano.',
+      'DM1 de VENECIA (U13): en dobles juegan dos hombres o dos mujeres (un hombre y una mujer juegan dobles mixtos); no se forma la pareja.',
+      'DF1 de URRAO (U13): la etiqueta es de dobles femenino, pero J y K son hombres; se forma la pareja igual.',
     ]);
   });
 });
@@ -917,7 +917,7 @@ describe('inscripción', () => {
         'x',
         'DF1',
         '',
-        'Sub 15',
+        'U15',
       ],
       [
         '8',
@@ -1001,10 +1001,10 @@ describe('inscripción', () => {
         mixed: null,
         team: '201',
       });
-      // JUVENIL in CATEG is Sub 15 (PREJUVENIL, Sub 13).
+      // JUVENIL in CATEG is U15 (PREJUVENIL, U13).
       assert.deepEqual(
         players.map((entry) => entry.category),
-        ['Sub 19', 'Sub 15', 'Sub 15', 'Sub 19', 'Sub 19'],
+        ['U19', 'U15', 'U15', 'U19', 'U19'],
       );
     });
     it('un código de liga es de una sola liga, y una liga tiene un solo código', () => {
@@ -1024,7 +1024,11 @@ describe('inscripción', () => {
       );
     });
     it('normaliza las categorías conocidas', () => {
-      assert.equal(categoryName('SUB-11'), 'Sub 11');
+      assert.equal(categoryName('SUB-11'), 'U11');
+      assert.equal(categoryName('Sub 19'), 'U19');
+      assert.equal(categoryName('U-13'), 'U13');
+      assert.equal(categoryName('u15'), 'U15');
+      assert.equal(categoryName('JUVENIL'), 'U15');
       assert.equal(categoryName('Libre'), 'Mayores');
       assert.equal(categoryName(' '), null);
     });

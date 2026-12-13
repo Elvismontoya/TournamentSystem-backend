@@ -25,7 +25,7 @@ export interface TournamentSettings {
   format: string;
   /** "Individual", "Dobles"… (at least one). */
   modalities: string[];
-  /** "Sub 11", "Sub 13", "Mayores"… (at least one). */
+  /** "U11", "U13", "Mayores"… (at least one). */
   categories: string[];
   /**
    * Divisions by gender ("rama"): "Masculino" and/or "Femenino", or "Mixto" alone (men and
@@ -136,7 +136,7 @@ export interface Tournament {
   pairs: Pair[];
   /** Teams (their players are in `players`; their names are kept by nameTeams). */
   teams: Team[];
-  /** Draw of each competition, by its key ("Sub 19 · Femenino"; created when first used). */
+  /** Draw of each competition, by its key ("U19 · Femenino"; created when first used). */
   stages: Partial<Record<string, CategoryStage>>;
   /**
    * The event's program (Programación): one grid per day of time rows × tables, shared by
@@ -209,7 +209,7 @@ export interface CategoryScope extends CategoryStage {
   id: string;
   name: string;
   settings: TournamentSettings;
-  /** The competition's key ("Sub 19 · Femenino"). */
+  /** The competition's key ("U19 · Femenino"). */
   category: string;
   /** Its modality (Individual if the competition no longer exists). */
   modality: PlayedModality;
@@ -267,8 +267,8 @@ export const PLAYED_MODALITIES = [INDIVIDUAL, 'Dobles', 'Dobles mixtos', TEAM_MO
 export type PlayedModality = (typeof PLAYED_MODALITIES)[number];
 
 /**
- * One competition of the tournament: a category in a division of a modality ("Sub 19 ·
- * Femenino", "Dobles · Sub 15 · Masculino", "Mixtos · Sub 13", "Equipos · Sub 15 ·
+ * One competition of the tournament: a category in a division of a modality ("U19 ·
+ * Femenino", "Dobles · U15 · Masculino", "Mixtos · U13", "Equipos · U15 ·
  * Femenino").
  */
 export interface Competition {

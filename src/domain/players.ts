@@ -33,11 +33,11 @@ export interface Player {
   delegationCode: string | null;
   ranking: number | null;
   gender: Gender | null;
-  /** Own age category ("Sub 13", "Mayores"…), or null if not given. */
+  /** Own age category ("U13", "Mayores"…), or null if not given. */
   category: string | null;
   /**
    * Every category the player plays in (their own and the older ones they sign up for, the
-   * X under SUB 15, Sub 19… in the federation's lists). Left out: only their own.
+   * X under SUB 15, U19… in the federation's lists). Left out: only their own.
    */
   categories?: string[];
   modalities: PlayerModalities;

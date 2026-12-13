@@ -106,7 +106,7 @@ const settings = {
   sport: 'Tenis de mesa',
   format: 'Grupos + eliminación',
   modalities: ['Individual', 'Equipos'],
-  categories: ['Sub 15'],
+  categories: ['U15'],
   divisions: ['Masculino', 'Femenino'],
   startDate: '2026-12-05',
   endDate: null,
@@ -122,7 +122,7 @@ const settings = {
 };
 
 const id = '/nacional-por-equipos';
-const key = 'Equipos · Sub 15 · Masculino';
+const key = 'Equipos · U15 · Masculino';
 const stage = `${id}/categorias/${encodeURIComponent(key)}`;
 
 const competition = (view: ViewData) => {
@@ -153,13 +153,13 @@ describe('Equipos', () => {
       gender,
       team,
       '',
-      'Sub 15',
+      'U15',
       String(ranking),
     ];
     const rows = [
       ['NOMBRE', 'LIGA', 'GENERO', 'TEAM', 'IND', 'CATEG', 'RANKING'],
       // A1 plays individual too.
-      ['A1', 'ANTIOQUIA', 'M', '101', 'X', 'Sub 15', '900'],
+      ['A1', 'ANTIOQUIA', 'M', '101', 'X', 'U15', '900'],
       row('A2', 'ANTIOQUIA', 'M', '101', 800),
       row('A3', 'ANTIOQUIA', 'M', '101', 700),
       row('A4', 'ANTIOQUIA', 'M', '102', 600),
@@ -221,7 +221,7 @@ describe('Equipos', () => {
     );
     assert.equal(competition(view).registered, 6);
     // Teams are men's or women's: no Mixto competition.
-    assert.ok(view.categories.some((entry) => entry.name === 'Equipos · Sub 15 · Femenino'));
+    assert.ok(view.categories.some((entry) => entry.name === 'Equipos · U15 · Femenino'));
   });
 
   it('equipos a mano: se forman, se cambian y se disuelven con sus reglas', async () => {
@@ -312,7 +312,7 @@ describe('Equipos', () => {
       name: 'B4',
       delegation: 'BOGOTÁ',
       gender: 'M',
-      category: 'Sub 15',
+      category: 'U15',
       ranking: 100,
       individual: false,
     });
@@ -593,7 +593,7 @@ describe('Equipos', () => {
     const women = { ...settings, name: 'Copa femenina', divisions: ['Femenino'] };
     assert.equal((await request('POST', '', women)).status, 201);
     const cup = '/copa-femenina';
-    const womenKey = 'Equipos · Sub 15 · Femenino';
+    const womenKey = 'Equipos · U15 · Femenino';
     const womenStage = `${cup}/categorias/${encodeURIComponent(womenKey)}`;
     const header = ['NOMBRE', 'LIGA', 'GENERO', 'TEAM', 'IND', 'CATEG', 'RANKING'];
     const rowsOf = (league: string, prefix: string, ranking: number) =>
@@ -603,7 +603,7 @@ describe('Equipos', () => {
         'F',
         '101',
         '',
-        'Sub 15',
+        'U15',
         String(ranking - n),
       ]);
     const womenOf = (data: unknown) => {

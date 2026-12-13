@@ -71,10 +71,10 @@ interface CategoryData {
 }
 
 const ID = '/copa-rondas';
-const STAGE = `${ID}/categorias/${encodeURIComponent('Sub 11 · Mixto')}`;
+const STAGE = `${ID}/categorias/${encodeURIComponent('U11 · Mixto')}`;
 const categoryOf = (data: Record<string, unknown>): CategoryData => {
   const found = (data.categories as CategoryData[]).find(
-    (category) => category.name === 'Sub 11 · Mixto',
+    (category) => category.name === 'U11 · Mixto',
   );
   assert.ok(found);
   return found;
@@ -123,7 +123,7 @@ describe('Grupos sucesivos', () => {
       sport: 'Tenis de mesa',
       format: 'Grupos sucesivos',
       modalities: ['Individual'],
-      categories: ['Sub 11'],
+      categories: ['U11'],
       divisions: ['Mixto'],
       startDate: '2026-12-12',
       endDate: null,
@@ -146,7 +146,7 @@ describe('Grupos sucesivos', () => {
         name: `Jugador ${String(ranking)}`,
         delegation: `Club ${String(ranking % 5)}`,
         ranking,
-        category: 'Sub 11',
+        category: 'U11',
       });
     }
     const { data } = await request('POST', `${STAGE}/grupos/sorteo`, { groupSize: 4 });

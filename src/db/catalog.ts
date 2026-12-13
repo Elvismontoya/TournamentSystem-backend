@@ -1,6 +1,6 @@
 // The catalogs (sports, formats, modalities, categories): tables seeded by the migrations that
 // don't change while the server runs, so they are read once on start and looked up here. The
-// API names them ("Tenis de mesa", "Sub 13"); the tables keep their ids.
+// API names them ("Tenis de mesa", "U13"); the tables keep their ids.
 
 import type { Sql } from './database.ts';
 
@@ -66,7 +66,7 @@ export const formatName = (id: number) => nameOf(all().formats, id, 'formato');
 export const modalityName = (id: number) => nameOf(all().modalities, id, 'modalidad');
 export const categoryName = (id: number) => nameOf(all().categories, id, 'categoría');
 
-/** The categories of a sport, in their order (Sub 11 … Mayores). */
+/** The categories of a sport, in their order (U11 … Mayores). */
 export const categoriesOfSport = (sportId: number): CategoryEntry[] =>
   all().categories.filter((entry) => entry.sportId === sportId);
 
