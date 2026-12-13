@@ -254,12 +254,26 @@ export const importPlayers: RequestHandler = (request, response) => {
   const rows = data.rows === undefined ? textToRows(str(data.text, 'text')) : rowsOf(data.rows);
   const map = categoryMapOf(data.categoryMap);
   const codes = codeMapOf(data.codeMap);
+  const leagues = leagueMapOf(data.leagueMap);
   if (data.dryRun === true) {
-    response.json(service.previewImport(id(request), rows, map, codes));
+    response.json(service.previewImport(id(request), rows, map, codes, leagues));
     return;
   }
-  response.status(201).json(service.importPlayers(id(request), rows, map, codes));
+  response.status(201).json(service.importPlayers(id(request), rows, map, codes, leagues));
 };
+
+/** { "Carmen de viboral": "El Carmen de Viboral" } — league of the file → the league it is. */
+function leagueMapOf(value: unknown): service.LeagueMap {
+  if (value === undefined || value === null) return {};
+  if (
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    !Object.values(value).every((league) => typeof league === 'string')
+  ) {
+    throw new HttpError(400, '«leagueMap» debe ser un objeto { liga del archivo: liga }.');
+  }
+  return value;
+}
 
 /** { "ANGELÓPOLIS": "ANG" } — invalid code of the file → the code written for it. */
 function codeMapOf(value: unknown): service.CodeMap {

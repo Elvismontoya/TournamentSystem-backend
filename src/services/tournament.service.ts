@@ -50,6 +50,7 @@ import {
   storedRoundAt,
   type StoredRound,
 } from '../domain/groupRounds.ts';
+import { leagueSortKey, leaguesLookAlike } from '../domain/leagueNames.ts';
 import { pairGenderProblem, pairsFromLabels, type LabeledPair } from '../domain/pairs.ts';
 import { readPlayerRows } from '../domain/playerImport.ts';
 import { withMovedCompetitions } from '../domain/program.ts';
@@ -1154,6 +1155,10 @@ export interface ImportPreview {
   fileCategories: FileCategory[];
   /** League codes of the file that aren't valid codes (too long, spaces…). */
   badCodes: BadCode[];
+  /** The file's leagues (the ones alike next to each other), and which are one (`leagueMap`). */
+  leagues: FileLeague[];
+  /** Leagues of the registered players that aren't in the file: a file league can be one. */
+  registeredLeagues: string[];
   /** Pairs of doubles and mixed doubles the labels (DB, DX) form. */
   pairs: PairPreview[];
   /**
@@ -1185,6 +1190,24 @@ export interface PairPreview {
 
 /** The code the organizer writes for each invalid code of the file (missing = no code). */
 export type CodeMap = Partial<Record<string, string>>;
+
+/**
+ * League of the file → the league it really is (another of the file, or a registered one):
+ * "Carmen de viboral" → "El Carmen de Viboral". Names compare ignoring case and accents.
+ */
+export type LeagueMap = Partial<Record<string, string>>;
+
+/** A league of the file. */
+export interface FileLeague {
+  /** As most of its players have it written ("Esparta", not "ESPARTA"). */
+  name: string;
+  /** Players of the file with it. */
+  count: number;
+  /** The league its players go to (`leagueMap`), or null: it stays as it is. */
+  target: string | null;
+  /** Other leagues (of the file or registered) whose name looks like this one's. */
+  similar: string[];
+}
 
 /** A league code of the file that isn't a valid code. */
 export interface BadCode {
@@ -1237,14 +1260,17 @@ export function previewImport(
   rows: string[][],
   categoryMap: CategoryMap = {},
   codeMap: CodeMap = {},
+  leagueMap: LeagueMap = {},
 ): ImportPreview {
   const tournament = load(tournamentId);
   const { categories } = tournament.settings;
   const read = readPlayerRows(rows);
   const errors = [...read.errors];
+  // The leagues the organizer said are one already have their final name.
+  const leagues = leaguesOfFile(tournament.players, read.players, leagueMap);
 
   const counts = new Map<string, number>();
-  for (const player of read.players) {
+  for (const player of leagues.players) {
     const name = player.category ?? '';
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
@@ -1305,7 +1331,7 @@ export function previewImport(
     delegation,
     delegationCode,
   }));
-  for (const player of read.players) {
+  for (const player of leagues.players) {
     const target = targetOf(player.category ?? '');
     if (target === null) {
       skippedByCategory++;
@@ -1441,6 +1467,8 @@ export function previewImport(
       count,
       replacement,
     })),
+    leagues: leagues.leagues,
+    registeredLeagues: leagues.registered,
     pairs: formed.pairs.map(({ modality, category, label, members: [a, b] }) => ({
       modality,
       category,
@@ -1455,6 +1483,116 @@ export function previewImport(
       names: members.map(({ name }) => name),
     })),
     teamNotices: formedTeams.warnings,
+  };
+}
+
+/**
+ * The file's leagues, and its players with the league the organizer said each one really is
+ * (`leagueMap`: "Carmen de viboral" → "El Carmen de Viboral", or a registered league). A league
+ * that gets others keeps one code for all its players: the registered players', or the one its
+ * own rows bring, or the one the others bring. Names compare ignoring case and accents.
+ */
+function leaguesOfFile(
+  registeredPlayers: Player[],
+  players: NewPlayer[],
+  leagueMap: LeagueMap,
+): { players: NewPlayer[]; leagues: FileLeague[]; registered: string[] } {
+  // Each league of the file, written as most of its players have it.
+  const writings = new Map<string, Map<string, number>>();
+  for (const { delegation } of players) {
+    const key = nameKey(delegation);
+    if (key === '') continue;
+    const forms = writings.get(key) ?? new Map<string, number>();
+    forms.set(delegation.trim(), (forms.get(delegation.trim()) ?? 0) + 1);
+    writings.set(key, forms);
+  }
+  const fileNames = new Map(
+    [...writings].map(([key, forms]) => [
+      key,
+      [...forms].reduce((best, form) => (form[1] > best[1] ? form : best))[0],
+    ]),
+  );
+  const counts = new Map(
+    [...writings].map(([key, forms]) => [key, [...forms.values()].reduce((a, b) => a + b, 0)]),
+  );
+  const registeredNames = new Map<string, string>();
+  for (const { delegation } of registeredPlayers) {
+    const key = nameKey(delegation);
+    if (key !== '' && !registeredNames.has(key)) registeredNames.set(key, delegation);
+  }
+  // A registered league keeps its name; the file's are as written.
+  const display = (key: string) => registeredNames.get(key) ?? fileNames.get(key) ?? key;
+
+  const links = new Map<string, string>();
+  for (const [from, to] of Object.entries(leagueMap)) {
+    if (to === undefined) continue;
+    const source = nameKey(from);
+    const target = nameKey(to);
+    // A league no longer in the file (another file chosen): nothing to do.
+    if (!fileNames.has(source) || source === target) continue;
+    if (!fileNames.has(target) && !registeredNames.has(target)) {
+      throw new HttpError(400, `«${to}» no es una liga del archivo ni del torneo.`);
+    }
+    links.set(source, target);
+  }
+  const finalOf = (key: string) => {
+    const seen = new Set([key]);
+    let at = key;
+    for (let next = links.get(at); next !== undefined; next = links.get(at)) {
+      if (seen.has(next)) {
+        throw new HttpError(
+          400,
+          `«${display(key)}» y «${display(next)}» quedan unidas la una en la otra: deja una de las dos como está.`,
+        );
+      }
+      seen.add(next);
+      at = next;
+    }
+    return at;
+  };
+
+  // One code per league that gets others.
+  const merged = new Set([...links.keys()].map(finalOf));
+  const codes = new Map<string, string>();
+  const offer = (key: string, code: string | null | undefined) => {
+    if (merged.has(key) && code && !codes.has(key)) codes.set(key, code);
+  };
+  for (const player of registeredPlayers) offer(nameKey(player.delegation), player.delegationCode);
+  for (const player of players) {
+    const key = nameKey(player.delegation);
+    if (!links.has(key)) offer(key, player.delegationCode);
+  }
+  for (const player of players) {
+    const key = nameKey(player.delegation);
+    if (links.has(key)) offer(finalOf(key), player.delegationCode);
+  }
+
+  const result = players.map((player) => {
+    const key = nameKey(player.delegation);
+    const final = key === '' ? key : finalOf(key);
+    if (!merged.has(final)) return player;
+    return { ...player, delegation: display(final), delegationCode: codes.get(final) ?? null };
+  });
+
+  const registered = [...registeredNames]
+    .filter(([key]) => !fileNames.has(key))
+    .map(([, name]) => name);
+  const allNames = [...fileNames.values(), ...registered];
+  const leagues = [...fileNames]
+    .map(([key, name]): FileLeague => {
+      const final = finalOf(key);
+      return {
+        name,
+        count: counts.get(key) ?? 0,
+        target: final === key ? null : display(final),
+        similar: allNames.filter((other) => other !== name && leaguesLookAlike(name, other)),
+      };
+    })
+    .sort((a, b) => leagueSortKey(a.name).localeCompare(leagueSortKey(b.name)));
+  return {
+    players: result,
+    leagues,
+    registered: registered.toSorted((a, b) => a.localeCompare(b, 'es')),
   };
 }
 
@@ -1549,9 +1687,16 @@ export function importPlayers(
   rows: string[][],
   categoryMap: CategoryMap = {},
   codeMap: CodeMap = {},
+  leagueMap: LeagueMap = {},
 ): { view: TournamentView; added: Player[] } {
   const tournament = load(tournamentId);
-  const { players, errors, updates } = previewImport(tournamentId, rows, categoryMap, codeMap);
+  const { players, errors, updates } = previewImport(
+    tournamentId,
+    rows,
+    categoryMap,
+    codeMap,
+    leagueMap,
+  );
   if (errors.length > 0) {
     throw new HttpError(400, 'Hay problemas por resolver antes de importar.', errors);
   }

@@ -898,6 +898,71 @@ describe('Crear torneo', () => {
     );
   });
 
+  it('al importar, las ligas escritas de otra forma se unen en una (leagueMap)', async () => {
+    const url = '/copa-sub-13-nandu-2/participantes/importar';
+    const rows = [
+      ['NOMBRE', 'LIGA', 'CODIGO', 'GENERO', 'IND', 'CATEG'],
+      ['Ada Ruiz', 'El Carmen de Viboral', '', 'F', 'X', 'SUB11'],
+      ['Bea Ruiz', 'Carmen de viboral', 'CDV', 'F', 'X', 'SUB11'],
+      ['Cata Ruiz', 'Angelopolis FC', '', 'F', 'X', 'SUB11'],
+    ];
+    // The preview suggests the ones alike (the registered ANGELÓPOLIS too); nothing is joined.
+    const preview = await request('POST', url, { rows, dryRun: true });
+    const leagues = preview.data.leagues as {
+      name: string;
+      target: string | null;
+      similar: string[];
+    }[];
+    assert.deepEqual(
+      leagues.map(({ name, target, similar }) => [name, target, similar]),
+      [
+        ['Angelopolis FC', null, ['ANGELÓPOLIS']],
+        ['Carmen de viboral', null, ['El Carmen de Viboral']],
+        ['El Carmen de Viboral', null, ['Carmen de viboral']],
+      ],
+    );
+    assert.ok((preview.data.registeredLeagues as string[]).includes('ANGELÓPOLIS'));
+
+    // Two leagues joined into each other can't be.
+    const loop = await request('POST', url, {
+      rows,
+      dryRun: true,
+      leagueMap: {
+        'Carmen de viboral': 'El Carmen de Viboral',
+        'el carmen de viboral': 'Carmen de Viboral',
+      },
+    });
+    assert.equal(loop.status, 400);
+
+    const leagueMap = {
+      'Carmen de viboral': 'El Carmen de Viboral',
+      'Angelopolis FC': 'ANGELÓPOLIS',
+    };
+    const joined = await request('POST', url, { rows, dryRun: true, leagueMap });
+    assert.deepEqual(
+      (joined.data.leagues as { target: string | null }[]).map(({ target }) => target),
+      ['ANGELÓPOLIS', 'El Carmen de Viboral', null],
+    );
+    const imported = await request('POST', url, { rows, leagueMap });
+    assert.equal(imported.status, 201);
+    const players = (
+      imported.data.view as {
+        players: { name: string; delegation: string; delegationCode: string | null }[];
+      }
+    ).players.filter((player) => player.name.endsWith('Ruiz') && player.name !== 'Jose Ruiz');
+    // The league that gets others keeps one code for all: the registered one, or the file's.
+    assert.deepEqual(
+      players.map(
+        (player) => `${player.name}: ${player.delegation} ${String(player.delegationCode)}`,
+      ),
+      [
+        'Ada Ruiz: El Carmen de Viboral CDV',
+        'Bea Ruiz: El Carmen de Viboral CDV',
+        'Cata Ruiz: ANGELÓPOLIS ANG',
+      ],
+    );
+  });
+
   it('con un grupo único no hay llaves: la tabla del grupo es el resultado final', async () => {
     const id = '/copa-sub-13-nandu';
     // U11 has a single group of 3 (match 0 already 3-1): play the other two.

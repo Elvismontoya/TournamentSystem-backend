@@ -31,6 +31,7 @@ import {
   type KnockoutDraw,
 } from '../src/domain/knockout.ts';
 import { DEFAULT_RULES } from '../src/domain/groupStage.ts';
+import { leaguesLookAlike } from '../src/domain/leagueNames.ts';
 import { pairGenderProblem, pairsFromLabels, type LabeledPlayer } from '../src/domain/pairs.ts';
 import { categoryName, readPlayerRows, textToRows } from '../src/domain/playerImport.ts';
 import {
@@ -1031,6 +1032,140 @@ describe('inscripción', () => {
       assert.equal(categoryName('JUVENIL'), 'U15');
       assert.equal(categoryName('Libre'), 'Mayores');
       assert.equal(categoryName(' '), null);
+    });
+  });
+
+  it('sugiere como la misma liga los nombres que se parecen', () => {
+    const alike: [string, string][] = [
+      ['El Carmen de Viboral', 'Carmen de viboral'],
+      ['CARMEN', 'El Carmen de Viboral'],
+      ['Retiro', 'CLUB DE TENIS DE MESA EL RETIRO'],
+      ['Indere, La Estrella', 'Indere la estrella'],
+      ['Sord@s ANTIOQUIA', 'Sordos Antioquía'],
+      ['Tenis de mesa Ríonegro', 'Club de tenis de mesa de Rionegro'],
+    ];
+    for (const [a, b] of alike) assert.ok(leaguesLookAlike(a, b), `${a} ~ ${b}`);
+    const different: [string, string][] = [
+      ['Esparta', 'Envigado'],
+      ['UdeA', 'Universidad de Antioquia'],
+      ['Academia T.T Antioquia', 'Sordos Antioquia'],
+      ['Club', 'Club Medellín'],
+    ];
+    for (const [a, b] of different) assert.ok(!leaguesLookAlike(a, b), `${a} ≠ ${b}`);
+  });
+
+  describe('listado de los clubes (NOMBRE Y APELLIDO, U11 … LIBRE)', () => {
+    const header = [
+      'NUMBER',
+      'SIEMBRAS',
+      'NOMBRE Y APELLIDO',
+      'DELEGACION',
+      'CÓDIGO',
+      'GÉNERO',
+      'RK_POINTS',
+      'TEAM',
+      'U11',
+      'U13',
+      'U15',
+      'U19',
+      'LIBRE',
+      'EQUI',
+      'NOMBRE',
+      'CAT',
+    ];
+    const row = (...cells: string[]) =>
+      [...cells, ...Array<string>(header.length).fill('')].slice(0, header.length);
+    const rows = [
+      header,
+      row(
+        '1',
+        '1',
+        'Celeste Cardona Diaz',
+        'CLUB GUANE',
+        'CLUB GUANE',
+        'Femenino',
+        '',
+        '',
+        'Sub 11',
+      ),
+      row(
+        '3',
+        '3',
+        'Sara Chamorro',
+        'El carmen de viboral',
+        'El carmen de viboral',
+        'Femenino',
+        '',
+        '',
+        '',
+        'Sub 13',
+        'X',
+      ),
+      row(
+        '11',
+        '11',
+        'Ana María Isaza',
+        'Esparta',
+        'ESP',
+        'Femenino',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'Abierto Integrado',
+      ),
+      // A 0 is "not signed up"; a row signed up for nothing plays nothing.
+      row(
+        '12',
+        '12',
+        'Luis Sin Categoría',
+        'Esparta',
+        'Esparta',
+        'Masculino',
+        '',
+        '',
+        '0',
+        '0',
+        '',
+        '0',
+      ),
+      // Numbered but still empty, blank, and the legend at the bottom.
+      row('168'),
+      row('', '', ' ', '', '', '', '', '', '0', '0'),
+      row('X', '', 'BYE', 'BYE', 'BYE'),
+      row('Z', '', 'Z', 'Z', 'Z'),
+      row('x', '', '', '', '', '', '', '', '', '', '', '', '', '', 'BYE'),
+      row('nx', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Will not play XD'),
+    ];
+
+    it('lee el nombre completo, las categorías escritas con su nombre y omite lo que no es un jugador', () => {
+      const { players, errors, skipped } = readPlayerRows(rows);
+      assert.deepEqual(errors, []);
+      // Luis (signed up for nothing) and the «Z» of the legend.
+      assert.equal(skipped, 2);
+      assert.deepEqual(
+        players.map((player) => [player.bib, player.name, player.category, player.categories]),
+        [
+          [1, 'Celeste Cardona Diaz', 'U11', ['U11']],
+          [3, 'Sara Chamorro', 'U13', ['U13', 'U15']],
+          [11, 'Ana María Isaza', 'Mayores', ['Mayores']],
+        ],
+      );
+      assert.ok(players.every((player) => player.modalities?.individual));
+    });
+
+    it('un código que solo repite el nombre largo de la liga no es código', () => {
+      const { players } = readPlayerRows(rows);
+      assert.deepEqual(
+        players.map((player) => [player.delegation, player.delegationCode]),
+        [
+          ['CLUB GUANE', null],
+          ['El carmen de viboral', null],
+          ['Esparta', 'ESP'],
+        ],
+      );
     });
   });
 });
