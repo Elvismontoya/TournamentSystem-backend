@@ -890,6 +890,31 @@ describe('inscripción', () => {
     );
   });
 
+  it('la plantilla: CATEGORÍA PROPIA DEL JUGADOR y una X en las otras categorías', () => {
+    const { players, errors } = readPlayerRows([
+      [
+        'NOMBRE',
+        'LIGA',
+        'GÉNERO',
+        'IND',
+        'CATEGORÍA PROPIA DEL JUGADOR',
+        'U19',
+        'MAYORES',
+        'LIBRE',
+      ],
+      ['Sara', 'Club', 'F', 'X', 'U15', 'X', '', 'X'],
+      ['Martín', 'Club', 'M', 'X', 'Mayores', '', '', ''],
+    ]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(
+      players.map((entry) => [entry.name, entry.category, entry.categories]),
+      [
+        ['Sara', 'U15', ['U15', 'U19', 'Libre']],
+        ['Martín', 'Mayores', undefined],
+      ],
+    );
+  });
+
   it('una lista sin encabezado se lee como nombre, delegación, ranking (individual)', () => {
     const { players, errors } = readPlayerRows(
       textToRows('Ana Gómez, Club Sur, 1700\nPedro Lara; Liga Este\n\nMal Ranking, X, abc'),

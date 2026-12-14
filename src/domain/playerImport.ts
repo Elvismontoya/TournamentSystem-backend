@@ -52,7 +52,15 @@ const HEADERS: Record<Column, string[]> = {
   mixed: ['dx', 'mixtos', 'doblesmixtos', 'mixed'],
   // Not "equipo": some lists call the club that way.
   team: ['team', 'teams', 'codigoequipo', 'codequipo'],
-  category: ['categ', 'categoria', 'cat', 'category'],
+  // The template says "CATEGORÍA PROPIA DEL JUGADOR" (the others, signed up for, take an X).
+  category: [
+    'categ',
+    'categoria',
+    'cat',
+    'category',
+    'categoriapropia',
+    'categoriapropiadeljugador',
+  ],
   ranking: ['rkpoints', 'rkpuntos', 'ranking', 'rank', 'puntos', 'puntosranking'],
 };
 
