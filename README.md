@@ -157,8 +157,13 @@ The response shapes are in `src/services/tournament.view.ts`. The frontend copie
 | `npm run lint`      | ESLint.                                                           |
 | `npm run format`    | Prettier.                                                         |
 
+## Deployment
+
+Render (web service, `npm start`), with the variables of `.env.example`: `DATABASE_URL`
+(Supabase), `CORS_ORIGINS` set to the frontend's domain, `TRUST_PROXY=1`, `ACCOUNTS`, and
+`RESEND_API_KEY` / `MAIL_FROM` for the emails. `GET /api/health` answers ok only when the
+database does (for the host's health check and to keep the service awake).
+
 ## Next steps
 
-1. Deploy on Railway (`npm start`) with `DATABASE_URL` (Supabase) and `CORS_ORIGINS` set to
-   the frontend's domain.
-2. A table of people (`jugadores`) reused between tournaments.
+1. A table of people (`jugadores`) reused between tournaments.
