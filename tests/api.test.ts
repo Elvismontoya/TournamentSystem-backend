@@ -1566,6 +1566,62 @@ describe('Crear torneo', () => {
     assert.equal((pair.data.added as { category: string }).category, 'Mayores');
   });
 
+  it('a mano: las categorías que juega (la propia y mayores, nunca una menor)', async () => {
+    const created = await request('POST', '', {
+      ...wizard,
+      name: 'Copa Varias',
+      categories: ['U11', 'U13', 'U15', 'Mayores', 'Libre'],
+      divisions: ['Mixto'],
+    });
+    const id = `/${String(created.data.id)}`;
+    const add = (category: string, categories?: string[], name = 'Tomás') =>
+      request('POST', `${id}/participantes`, {
+        name,
+        delegation: 'Club',
+        ranking: null,
+        category,
+        ...(categories === undefined ? {} : { categories }),
+      });
+    // A U13 plays up into U15 and Libre; the own one always goes first.
+    const added = await add('U13', ['U15', 'Libre']);
+    assert.equal(added.status, 201);
+    const player = added.data.added as { id: string; categories: string[] };
+    assert.deepEqual(player.categories, ['U13', 'U15', 'Libre']);
+    // Nobody plays down, nor in a category the tournament doesn't have.
+    const down = await add('U15', ['U13'], 'Bruno');
+    assert.equal(down.status, 400);
+    assert.match(String(down.data.error), /Bruno es de U15: no puede jugar U13/);
+    const other = await add('U13', ['U17'], 'Bruno');
+    assert.equal(other.status, 400);
+    assert.match(String(other.data.error), /«U17» no es de este torneo/);
+
+    const edit = (body: Record<string, unknown>) =>
+      request('PUT', `${id}/participantes/${player.id}`, {
+        name: 'Tomás',
+        delegation: 'Club',
+        ranking: null,
+        bib: 1,
+        ...body,
+      });
+    const categoriesOf = async () => {
+      const { data } = await request('GET', id);
+      return (data.players as { id: string; categories: string[] }[]).find(
+        (candidate) => candidate.id === player.id,
+      )?.categories;
+    };
+    // The categories sent are the ones played.
+    assert.equal((await edit({ category: 'U13', categories: ['Mayores'] })).status, 200);
+    assert.deepEqual(await categoriesOf(), ['U13', 'Mayores']);
+    assert.equal((await edit({ category: 'U15', categories: ['U13'] })).status, 400);
+    // Not sent: moved up to U15 keeps Mayores; moved to Mayores, nothing younger stays.
+    assert.equal((await edit({ category: 'U11', categories: ['U13', 'U15'] })).status, 200);
+    assert.equal((await edit({ category: 'U15' })).status, 200);
+    assert.deepEqual(await categoriesOf(), ['U15']);
+    assert.equal((await edit({ category: 'U11', categories: ['U13', 'Mayores'] })).status, 200);
+    assert.equal((await edit({ category: 'U15' })).status, 200);
+    assert.deepEqual(await categoriesOf(), ['U15', 'Mayores']);
+  });
+
   it('un grupo nuevo a mano: con jugadores de otros grupos o sin grupo, al final', async () => {
     const created = await request('POST', '', {
       ...wizard,

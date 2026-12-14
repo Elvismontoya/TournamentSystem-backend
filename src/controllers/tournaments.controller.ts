@@ -94,11 +94,15 @@ function genderOf(value: unknown): Gender | null {
   throw new HttpError(400, '«gender» debe ser "F", "M" o null.');
 }
 
-/** Delegation code, gender and category of a player, only when sent (an edit may leave them out). */
+/**
+ * Delegation code, gender, category and categories played of a player, only when sent (an
+ * edit may leave them out).
+ */
 function playerDetails(data: Record<string, unknown>): {
   delegationCode?: string | null;
   gender?: Gender | null;
   category?: string | null;
+  categories?: string[];
 } {
   return {
     ...(data.delegationCode === undefined
@@ -106,6 +110,9 @@ function playerDetails(data: Record<string, unknown>): {
       : { delegationCode: strOrNull(data.delegationCode, 'delegationCode') }),
     ...(data.gender === undefined ? {} : { gender: genderOf(data.gender) }),
     ...(data.category === undefined ? {} : { category: strOrNull(data.category, 'category') }),
+    ...(data.categories === undefined
+      ? {}
+      : { categories: strList(data.categories, 'categories') }),
   };
 }
 

@@ -866,6 +866,33 @@ function categoryFor(tournament: Tournament, given: string | null | undefined): 
 }
 
 /**
+ * Every category a player signed up by hand plays: the own one first, then the others chosen.
+ * Each must be the tournament's and not younger than the own one (nobody plays down).
+ */
+function chosenCategories(
+  tournament: Tournament,
+  name: string,
+  own: string | null,
+  chosen: string[],
+): string[] {
+  const { categories } = tournament.settings;
+  const age = categoryAge(tournament.settings.sport);
+  const others = chosen.map((category) => category.trim()).filter((category) => category !== '');
+  for (const category of others) {
+    if (!categories.includes(category)) {
+      throw new HttpError(400, `La categoría «${category}» no es de este torneo.`);
+    }
+    if (own !== null && age(category) < age(own)) {
+      throw new HttpError(
+        400,
+        `${name.trim()} es de ${own}: no puede jugar ${category} (nadie juega en una categoría menor a la suya).`,
+      );
+    }
+  }
+  return [...new Set([...(own === null ? [] : [own]), ...others])];
+}
+
+/**
  * Why a player has no competition in the tournament (their gender's division doesn't exist,
  * or no gender was given), or null when they have one. Libre is always mixed: whoever plays it
  * has a competition whatever their gender.
@@ -913,12 +940,7 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
     assigned.push(bib);
     const category = categoryFor(tournament, entry.category);
     // The own category first, then the older ones signed up for (only the tournament's).
-    const categories = [
-      ...new Set([
-        category,
-        ...(entry.categories ?? []).filter((name) => tournament.settings.categories.includes(name)),
-      ]),
-    ];
+    const categories = chosenCategories(tournament, entry.name, category, entry.categories ?? []);
     added.push({
       id: crypto.randomUUID(),
       bib,
@@ -993,8 +1015,15 @@ export function updatePlayer(
   const category =
     entry.category === undefined ? player.category : categoryFor(tournament, entry.category);
   const gender = entry.gender === undefined ? player.gender : entry.gender;
-  // The own category is swapped in the categories played (the older ones signed up for stay).
-  const categories = withOwnCategory(player, category);
+  // The categories chosen, when sent; otherwise the own category is swapped in the ones played
+  // (the others signed up for stay, but not the ones now younger than the own: nobody plays down).
+  const age = categoryAge(tournament.settings.sport);
+  const categories =
+    entry.categories === undefined
+      ? withOwnCategory(player, category).filter(
+          (name) => category === null || age(name) >= age(category),
+        )
+      : chosenCategories(tournament, entry.name, category, entry.categories);
   const problem = player.modalities.individual
     ? divisionProblem(tournament.settings, { category, categories, gender })
     : null;
