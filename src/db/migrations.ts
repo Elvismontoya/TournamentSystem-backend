@@ -810,6 +810,28 @@ SELECT id, 'libre', 'Libre', NULL, 7 FROM deportes WHERE codigo = 'tenis-de-mesa
 ON CONFLICT DO NOTHING;
 `;
 
+/**
+ * Supabase's public roles (anon, authenticated: its REST API, with the public key) can't touch
+ * any table, not only RLS without policies: their grants go, those of the tables to come too
+ * (the default privileges of the role that migrates). Only where those roles exist (Supabase);
+ * elsewhere nothing changes. And the trigger's function runs with a fixed search_path.
+ */
+const NO_PUBLIC_ROLES = `
+DO $$ DECLARE r text; s text := current_schema(); BEGIN
+  FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', s, r);
+      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', s, r);
+      EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM %I', s, r);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', s, r);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', s, r);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON FUNCTIONS FROM %I', s, r);
+    END IF;
+  END LOOP;
+END $$;
+ALTER FUNCTION tocar_actualizado() SET search_path = '';
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -830,6 +852,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 13, name: 'categorías U11, U13…', sql: U_CATEGORIES },
   { version: 14, name: 'códigos de liga de hasta 20', sql: LONGER_CODES },
   { version: 15, name: 'categoría Libre', sql: FREE_CATEGORY },
+  { version: 16, name: 'sin permisos para los roles públicos de Supabase', sql: NO_PUBLIC_ROLES },
 ];
 
 /** What the migrations need from the database. */

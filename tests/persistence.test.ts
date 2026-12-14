@@ -492,7 +492,7 @@ describe('Esquema y mantenimiento', () => {
 
       assert.deepEqual(
         await migrate(migrationClient(old)),
-        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
       );
       // Migration 13: the categories are named U11, U13…; Mayores stays.
       assert.deepEqual(
@@ -637,6 +637,38 @@ describe('Esquema y mantenimiento', () => {
         }),
         /pareja_integrantes_modalidad_id_inscripcion_id_key/,
       );
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  it('los roles públicos de Supabase no tocan ninguna tabla (migración 16)', async () => {
+    const fresh = pgliteDatabase(new PGlite());
+    const query = <Row = Json>(text: string) => fresh.transaction((sql) => sql.query<Row>(text));
+    try {
+      // As in Supabase: anon and authenticated, with every grant on the tables (and on the ones
+      // to come) before the migration.
+      await query('CREATE ROLE anon');
+      await query('CREATE ROLE authenticated');
+      await query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public
+        GRANT ALL ON TABLES TO anon, authenticated`);
+      await migrate(migrationClient(fresh), MIGRATIONS.slice(0, 15));
+      const allowed = `SELECT count(*)::int AS count FROM pg_tables
+        WHERE schemaname = current_schema()
+          AND (has_table_privilege('anon', tablename, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+            OR has_table_privilege('authenticated', tablename, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))`;
+      const before = await query<{ count: number }>(allowed);
+      assert.ok((before.at(0)?.count ?? 0) > 20, 'antes, con permisos (como en Supabase)');
+
+      await migrate(migrationClient(fresh));
+      assert.deepEqual(await query(allowed), [{ count: 0 }]);
+      // A table made later doesn't get them either.
+      await query('CREATE TABLE despues (x integer)');
+      assert.deepEqual(await query(allowed), [{ count: 0 }]);
+      const config = await query<{ config: string[] }>(
+        "SELECT proconfig AS config FROM pg_proc WHERE proname = 'tocar_actualizado'",
+      );
+      assert.deepEqual(config.at(0)?.config, ['search_path=""']);
     } finally {
       await fresh.close();
     }
