@@ -26,6 +26,7 @@ import {
   moveSlot,
   nextMatchOf,
   playKnockout,
+  byePositions,
   seedPositions,
   type BracketSlot,
   type KnockoutDraw,
@@ -582,15 +583,57 @@ describe('llaves: avance de ganadores', () => {
 
 describe('llaves', () => {
   it('cabezas de serie en un cuadro de 64 como la planilla', () => {
-    const positions = seedPositions(64, 8);
-    assert.deepEqual(positions.slice(0, 2), [1, 64]);
+    // 1 arriba, 2 abajo, 3 y 4 en el medio (arriba y abajo), 5-8 en los cuartos, en orden fijo.
+    assert.deepEqual(seedPositions(64, 8), [1, 64, 32, 33, 16, 49, 17, 48]);
+    assert.deepEqual(seedPositions(16, 8), [1, 16, 8, 9, 4, 13, 5, 12]);
+  });
+
+  it('los byes van en el orden de la tabla del organizador', () => {
+    assert.deepEqual(byePositions(4, 1), [2]);
+    assert.deepEqual(byePositions(8, 3), [2, 7, 3]);
+    assert.deepEqual(byePositions(16, 7), [2, 15, 7, 10, 3, 14, 6]);
     assert.deepEqual(
-      positions.slice(2, 4).toSorted((x, y) => x - y),
-      [32, 33],
+      byePositions(32, 15),
+      [2, 31, 15, 18, 7, 26, 10, 23, 3, 30, 14, 19, 6, 27, 11],
     );
     assert.deepEqual(
-      positions.slice(4, 8).toSorted((x, y) => x - y),
-      [16, 17, 48, 49],
+      byePositions(64, 31),
+      [
+        2, 63, 31, 34, 15, 50, 18, 47, 7, 58, 26, 39, 10, 55, 23, 42, 3, 62, 30, 35, 14, 51, 19, 46,
+        6, 59, 27, 38, 11, 54, 22,
+      ],
+    );
+    // Only as many as needed, from the first.
+    assert.deepEqual(byePositions(16, 3), [2, 15, 7]);
+    assert.deepEqual(byePositions(16, 0), []);
+    // Never two byes facing each other.
+    for (const size of [4, 8, 16, 32, 64, 128]) {
+      const matches = byePositions(size, size / 2 - 1).map((position) => Math.ceil(position / 2));
+      assert.equal(new Set(matches).size, matches.length, `cuadro de ${String(size)}`);
+    }
+  });
+
+  it('la siembra 3 de la misma liga que la 1 va a la mitad de abajo (la 4 sube)', () => {
+    // Winners of groups 1 and 3 from Medellín, the rest each from its own club.
+    const playerOf = (slot: { place: 1 | 2; groupIndex: number }): Player => ({
+      ...player(slot.groupIndex * 10 + slot.place),
+      delegation:
+        slot.place === 1 && (slot.groupIndex === 0 || slot.groupIndex === 2)
+          ? 'Medellín'
+          : `Club ${String(slot.groupIndex)}-${String(slot.place)}`,
+    });
+    const at = (draw: KnockoutDraw, position: number) => draw.slots[position - 1];
+    // 8 groups, bracket of 16: seed 3 to position 9 (bottom), seed 4 to 8 (top).
+    const eight = drawKnockout(8, Math.random, playerOf);
+    assert.deepEqual(at(eight, 9), { kind: 'qualifier', place: 1, groupIndex: 2 });
+    assert.deepEqual(at(eight, 8), { kind: 'qualifier', place: 1, groupIndex: 3 });
+    // Only winners (5 in a bracket of 8, 3 byes): seed 3 goes down and takes its bye along.
+    const five = drawKnockout(5, Math.random, playerOf, 1);
+    assert.deepEqual(
+      five.slots.map((slot) =>
+        slot.kind === 'qualifier' ? `G${String(slot.groupIndex + 1)}` : '-',
+      ),
+      ['G1', '-', 'G5', 'G4', 'G3', '-', '-', 'G2'],
     );
   });
 
@@ -657,18 +700,15 @@ describe('llaves', () => {
     }
   });
 
-  it('sin delegaciones repetidas, los primeros 3 y 4 se sortean (cualquiera puede ir arriba)', () => {
-    const tops = new Set<number>();
-    for (let run = 0; run < 200; run++) {
+  it('sin delegaciones repetidas, las siembras quedan como la tabla (3 arriba, 4 abajo)', () => {
+    for (let run = 0; run < 50; run++) {
       const draw = drawKnockout(4);
-      tops.add(
+      const winnerAt = (groupIndex: number) =>
         draw.slots.findIndex(
-          (slot) => slot.kind === 'qualifier' && slot.place === 1 && slot.groupIndex === 2,
-        ),
-      );
+          (slot) => slot.kind === 'qualifier' && slot.place === 1 && slot.groupIndex === groupIndex,
+        ) + 1;
+      assert.deepEqual([0, 1, 2, 3].map(winnerAt), [1, 8, 4, 5]);
     }
-    // The 1.º G3 lands at position 4 or 5 (0-based 3 or 4), both seen.
-    assert.deepEqual([...tops].toSorted(), [3, 4]);
   });
 
   it('con 3 grupos (cuadro de 8) los 2 mejores primeros pasan con bye', () => {

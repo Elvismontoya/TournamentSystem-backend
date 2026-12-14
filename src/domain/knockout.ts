@@ -47,34 +47,59 @@ export function bracketSize(entrants: number): number {
   return size;
 }
 
+/** Position (1-based) of the first-round opponent of a position (1-based): 1↔2, 3↔4… */
+const opponentOf = (position: number) => (position % 2 === 1 ? position + 1 : position - 1);
+
 /**
- * Positions (1-based) for seeds 1..count in a bracket of `size`:
- * seed 1 → top (1), seed 2 → bottom (size), seeds 3-4 → the middle (size/2, size/2+1),
- * seeds 5-8 → quarter boundaries, seeds 9-16 → eighth boundaries… Each tier is drawn at random.
- * E.g. in a 64 draw: 3-4 → 32/33, 5-8 → 16/17/48/49, 9-16 → 8/9/24/25/40/41/56/57.
+ * Positions (1-based) of seeds 1 to size/2 in a bracket of `size`, as the organizer's table:
+ * 1 at the top, 2 at the bottom, 3 and 4 in the middle (above and below), then the quarter
+ * boundaries, the eighth boundaries… in a fixed order. In 16: 1, 16, 8, 9, 4, 13, 5, 12.
+ * Each bracket follows from the half-size one: every position p goes to 2p-1 (odd) or 2p
+ * (even), and then each of those, moved 3 inwards (odd +3, even -3), gives the next seeds.
  */
-export function seedPositions(size: number, count: number, random = Math.random): number[] {
-  const positions: number[] = [];
-  for (const tier of seedTiers(size)) {
-    if (positions.length >= count) break;
-    positions.push(...shuffle(tier, random).slice(0, count - positions.length));
+function seedOrder(size: number): number[] {
+  let order = [1];
+  for (let half = 2; half < size; half *= 2) {
+    const doubled = order.map((position) => (position % 2 === 1 ? 2 * position - 1 : 2 * position));
+    order = [
+      ...doubled,
+      ...doubled.map((position) => (position % 2 === 1 ? position + 3 : position - 3)),
+    ];
   }
-  return positions;
+  return order;
 }
 
 /**
- * The seed positions (1-based) of a bracket of `size`, tier by tier: [1], [size], then the
- * middle (size/2, size/2+1), the quarter boundaries, the eighth boundaries…
+ * Positions (1-based) of seeds 1..count in a bracket of `size`, fixed: the first half of the
+ * seeds as seedOrder; the rest (only brackets of group winners alone can have more) each
+ * facing the seed it would meet in the first round (seed 9 against 8 in 16, 16 against 1).
+ * E.g. in 64: 3-4 → 32/33, 5-8 → 16/49/17/48.
  */
-function seedTiers(size: number): number[][] {
-  const tiers = size >= 2 ? [[1], [size]] : [[1]];
-  for (let tier = 2; size / tier >= 2; tier *= 2) {
-    const step = size / tier;
-    const positions: number[] = [];
-    for (let i = 0; i < tier / 2; i++) positions.push((2 * i + 1) * step, (2 * i + 1) * step + 1);
-    tiers.push(positions);
-  }
-  return tiers;
+export function seedPositions(size: number, count: number): number[] {
+  const order = seedOrder(size);
+  return Array.from({ length: Math.min(count, size) }, (_, seed) =>
+    seed < order.length ? (order[seed] ?? 1) : opponentOf(order[size - 1 - seed] ?? 1),
+  );
+}
+
+/**
+ * Positions (1-based) of `count` byes in a bracket of `size`, in the organizer's order: each
+ * next to a seed, from seed 1 on (the 1st against seed 1, the 2nd against seed 2…). In 16:
+ * 2, 15, 7, 10, 3, 14, 6. Two byes never face each other.
+ */
+export function byePositions(size: number, count: number): number[] {
+  return seedOrder(size).slice(0, Math.max(0, count)).map(opponentOf);
+}
+
+/**
+ * The byes of a draw whose seeds sit at `seedsAt` (seed 1 first): next to each seed, in order,
+ * then next to the table's seed positions left without one. With the seeds at their table
+ * positions, exactly byePositions; a seed moved for its delegation takes its bye along.
+ */
+function byesAgainst(size: number, seedsAt: number[], count: number): number[] {
+  const taken = new Set(seedsAt);
+  const targets = [...seedsAt, ...seedOrder(size).filter((position) => !taken.has(position))];
+  return targets.slice(0, Math.max(0, count)).map(opponentOf);
 }
 
 /**
@@ -83,26 +108,22 @@ function seedTiers(size: number): number[][] {
  */
 const meetingRound = (a: number, b: number) => Math.floor(Math.log2(a ^ b));
 
-type QualifierSlot = Extract<BracketSlot, { kind: 'qualifier' }>;
-/** Who holds a qualifier slot, or null while the group isn't decided. */
-export type SlotPlayer = (slot: QualifierSlot) => Participant | null;
-/** The participant placed directly with this id, or null if it isn't in the competition. */
-export type EntryOf = (id: string) => Participant | null;
-
 /**
- * Positions (1-based, by seed) of `count` seeds: seed 1 at the top, seed 2 at the bottom, and
- * each next tier (seeds 3-4, 5-8, 9-16…) drawn into its seed positions. Seeds of the same
- * delegation are kept as far apart as the tiers allow: each goes where it would meet a
- * teammate (another seed of its delegation) as late as possible, so seeds 3 and 4 go to the
- * half without their teammate of seed 1 or 2, the next tier to another quarter… Without
- * teammates (or unknown participants, `seedOf` null) the draw is random.
+ * Positions (1-based, by seed) of `count` seeds: each at its table position (seedPositions),
+ * except that the seeds of a tier (3-4, 5-8, 9-16…) trade places among the tier's positions
+ * when one of them would otherwise be nearer a seed of its own delegation: each goes where it
+ * meets a teammate as late as possible (those with more teammates already placed choose first),
+ * the table's position when it makes no difference. So, if needed, seed 4 goes above and 3
+ * below, to keep each away from the half (quarter…) of a teammate. Without teammates (or
+ * unknown participants, `seedOf` null) it is the table. Beyond half the bracket (only group
+ * winners alone), each seed faces the one the table pairs it with (9 against 8 in 16).
  */
 function placeSeeds(
   size: number,
   count: number,
-  random: () => number,
   seedOf: (seed: number) => Participant | null,
 ): number[] {
+  const order = seedOrder(size);
   const positions: number[] = [];
   /** Placed seeds of the same delegation as a seed. */
   const teammates = (seed: number) => {
@@ -117,41 +138,34 @@ function placeSeeds(
   const separation = (seed: number, position: number) =>
     Math.min(size, ...teammates(seed).map((other) => meetingRound(position - 1, other - 1)));
 
-  let next = 0;
-  for (const tier of seedTiers(size)) {
-    if (next >= count) break;
+  const seeded = Math.min(count, order.length);
+  // Tiers: seed 1, seed 2, then 3-4, 5-8, 9-16…
+  for (let start = 0; start < seeded; start += Math.max(1, start)) {
+    const end = Math.min(start + Math.max(1, start), order.length);
+    const free = order.slice(start, end);
     const seeds = Array.from(
-      { length: Math.min(tier.length, count - next) },
-      (_, index) => next + index,
+      { length: Math.min(end, seeded) - start },
+      (_, index) => start + index,
     );
-    next += seeds.length;
-    const free = shuffle(tier, random);
-    // Those with more teammates already placed choose first.
-    const order = seeds.toSorted((a, b) => teammates(b).length - teammates(a).length);
-    for (const seed of order) {
+    for (const seed of seeds.toSorted((a, b) => teammates(b).length - teammates(a).length)) {
       let best = 0;
       free.forEach((position, index) => {
-        if (separation(seed, position) > separation(seed, free[best] ?? position)) {
-          best = index;
-        }
+        if (separation(seed, position) > separation(seed, free[best] ?? position)) best = index;
       });
       positions[seed] = free.splice(best, 1).at(0) ?? 1;
     }
   }
+  for (let seed = seeded; seed < Math.min(count, size); seed++) {
+    positions[seed] = opponentOf(positions[size - 1 - seed] ?? 1);
+  }
   return positions;
 }
 
-/** The group winners are the seeds, by group number (winner of group 1 = seed 1). */
-function placeGroupWinners(
-  size: number,
-  groupCount: number,
-  random: () => number,
-  playerOf: SlotPlayer,
-): number[] {
-  return placeSeeds(size, groupCount, random, (groupIndex) =>
-    playerOf({ kind: 'qualifier', place: 1, groupIndex }),
-  );
-}
+type QualifierSlot = Extract<BracketSlot, { kind: 'qualifier' }>;
+/** Who holds a qualifier slot, or null while the group isn't decided. */
+export type SlotPlayer = (slot: QualifierSlot) => Participant | null;
+/** The participant placed directly with this id, or null if it isn't in the competition. */
+export type EntryOf = (id: string) => Participant | null;
 
 /** Position (0-based) of the first-round opponent of `index`. */
 const opponentIndex = (index: number) => (index % 2 === 0 ? index + 1 : index - 1);
@@ -179,13 +193,13 @@ function firstRoundClashes(slots: (BracketSlot | null)[], playerOf: SlotPlayer):
 
 /**
  * Draws the main bracket for `groupCount` groups with `qualifiersPerGroup` (1 or 2) each:
- * group winners are seeded by group number (winner of group 1 = seed 1); each runner-up is
- * drawn into the half OPPOSITE to its own group winner, so they can only meet in the final.
- * When the bracket isn't full, the best seeds get byes.
+ * group winners are the seeds by group number (winner of group 1 = seed 1), each at its
+ * table position (seedPositions); each runner-up is drawn into the half OPPOSITE to its own
+ * group winner, so they can only meet in the final. When the bracket isn't full, the byes go
+ * next to the best seeds, in order (byePositions).
  * Players already known (`playerOf`, groups finished) are kept apart from their own
- * delegation: group winners as far apart as their seed positions allow (different half,
- * different quarter…), and runners-up out of a first-round match with their delegation
- * whenever the draw allows it.
+ * delegation: group winners of a tier trade positions if needed (placeSeeds), and runners-up
+ * stay out of a first-round match with their delegation whenever the draw allows it.
  */
 export function drawKnockout(
   groupCount: number,
@@ -197,22 +211,21 @@ export function drawKnockout(
   const slots = Array.from({ length: size }, (): BracketSlot | null => null);
   const half = (position: number) => (position <= size / 2 ? 0 : 1);
 
-  const winnerPositions = placeGroupWinners(size, groupCount, random, playerOf);
+  const winnerPositions = placeSeeds(size, groupCount, (groupIndex) =>
+    playerOf({ kind: 'qualifier', place: 1, groupIndex }),
+  );
   winnerPositions.forEach((position, groupIndex) => {
     slots[position - 1] = { kind: 'qualifier', place: 1, groupIndex };
   });
-
-  if (qualifiersPerGroup === 1) {
-    // Only winners: the empty positions (where the missing seeds would go) are byes.
-    const filled = slots.map((slot): BracketSlot => slot ?? { kind: 'bye' });
-    return { size, slots: filled, warnings: drawWarnings(filled) };
+  const byes = size - groupCount * qualifiersPerGroup;
+  for (const position of byesAgainst(size, winnerPositions.slice(0, size / 2), byes)) {
+    slots[position - 1] = { kind: 'bye' };
   }
 
-  // Byes go against the best seeds.
-  const byes = size - groupCount * 2;
-  for (const position of winnerPositions.slice(0, byes)) {
-    const opponent = position % 2 === 1 ? position + 1 : position - 1;
-    slots[opponent - 1] = { kind: 'bye' };
+  if (qualifiersPerGroup === 1) {
+    // Only winners: every position is a winner's or a bye's.
+    const filled = slots.map((slot): BracketSlot => slot ?? { kind: 'bye' });
+    return { size, slots: filled, warnings: drawWarnings(filled) };
   }
 
   const freeInHalf = (target: 0 | 1) =>
@@ -257,12 +270,12 @@ export function seedCountFor(participants: number): number {
 
 /**
  * Draws a bracket without groups (doubles, mixed doubles): the participants go straight into
- * it. With `seeded`, the best by ranking (a pair's is the sum of both) are the seeds: 1 at the
- * top, 2 at the bottom, 3-4 drawn into the middle, 5-8 into the quarter boundaries…, kept apart
- * from their delegation as the tiers allow. The byes go against the seeds in order (then
- * spread over the next seed positions), so nobody plays a bye against a bye. The rest are
- * drawn into the free positions, each where it would meet its own delegation (any of a pair's
- * two) as late as possible.
+ * it. With `seeded`, the best by ranking (a pair's is the sum of both) are the seeds, each at
+ * its table position (1 at the top, 2 at the bottom, 3 and 4 in the middle…), traded within
+ * its tier only to keep away from its delegation (placeSeeds). The byes go next to the seeds
+ * in order, then to the table's next positions (byePositions), so nobody plays a bye against
+ * a bye. The rest are drawn into the free positions, each where it would meet its own
+ * delegation (any of a pair's two) as late as possible.
  */
 export function drawDirectKnockout(
   participants: Participant[],
@@ -279,31 +292,13 @@ export function drawDirectKnockout(
     holders[position - 1] = participant;
   };
 
-  const seedAt = placeSeeds(size, seedCount, random, (seed) => order.at(seed) ?? null);
+  const seedAt = placeSeeds(size, seedCount, (seed) => order.at(seed) ?? null);
   seedAt.forEach((position, seed) => {
     const participant = order.at(seed);
     if (participant) place(participant, position);
   });
-
-  // Byes: against the seeds in order, then against the next seed positions (each tier drawn).
-  // A position given a bye opponent is kept for a participant.
-  const kept = new Set(seedAt);
-  const targets = [
-    ...seedAt,
-    ...seedTiers(size)
-      .flatMap((tier) => shuffle(tier, random))
-      .filter((position) => !kept.has(position)),
-  ];
-  let byes = size - participants.length;
-  for (const position of targets) {
-    if (byes === 0) break;
-    const opponent = opponentIndex(position - 1);
-    if (slots[position - 1]?.kind === 'bye' || slots[opponent] !== null || kept.has(opponent + 1)) {
-      continue;
-    }
-    slots[opponent] = { kind: 'bye' };
-    kept.add(position);
-    byes--;
+  for (const position of byesAgainst(size, seedAt, size - participants.length)) {
+    slots[position - 1] = { kind: 'bye' };
   }
 
   // The rest: the biggest delegations first (the hardest to keep apart), each in the free
