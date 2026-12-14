@@ -800,6 +800,16 @@ ALTER TABLE delegaciones
   ADD CONSTRAINT delegaciones_codigo_check CHECK (char_length(codigo) BETWEEN 1 AND 20);
 `;
 
+/**
+ * «Libre» (libre integrado): the adults' category where men and women play together, apart
+ * from Mayores (men and women apart). Individual only; it counts as old as Mayores.
+ */
+const FREE_CATEGORY = `
+INSERT INTO categorias (deporte_id, codigo, nombre, edad_max, orden)
+SELECT id, 'libre', 'Libre', NULL, 7 FROM deportes WHERE codigo = 'tenis-de-mesa'
+ON CONFLICT DO NOTHING;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -819,6 +829,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 12, name: 'resumen de cada torneo', sql: TOURNAMENT_SUMMARY },
   { version: 13, name: 'categorías U11, U13…', sql: U_CATEGORIES },
   { version: 14, name: 'códigos de liga de hasta 20', sql: LONGER_CODES },
+  { version: 15, name: 'categoría Libre', sql: FREE_CATEGORY },
 ];
 
 /** What the migrations need from the database. */

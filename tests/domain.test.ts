@@ -1070,7 +1070,11 @@ describe('inscripción', () => {
       assert.equal(categoryName('U-13'), 'U13');
       assert.equal(categoryName('u15'), 'U15');
       assert.equal(categoryName('JUVENIL'), 'U15');
-      assert.equal(categoryName('Libre'), 'Mayores');
+      // Libre (integrado) is its own category: men and women together, unlike Mayores.
+      assert.equal(categoryName('Libre'), 'Libre');
+      assert.equal(categoryName('LIBRE INTEGRADO'), 'Libre');
+      assert.equal(categoryName('Abierto Integrado'), 'Libre');
+      assert.equal(categoryName('MAYORES'), 'Mayores');
       assert.equal(categoryName(' '), null);
     });
   });
@@ -1190,7 +1194,7 @@ describe('inscripción', () => {
         [
           [1, 'Celeste Cardona Diaz', 'U11', ['U11']],
           [3, 'Sara Chamorro', 'U13', ['U13', 'U15']],
-          [11, 'Ana María Isaza', 'Mayores', ['Mayores']],
+          [11, 'Ana María Isaza', 'Libre', ['Libre']],
         ],
       );
       assert.ok(players.every((player) => player.modalities?.individual));

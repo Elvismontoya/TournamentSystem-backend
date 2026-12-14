@@ -112,6 +112,7 @@ import {
   groupEntrants,
   INDIVIDUAL,
   isDirectKnockout,
+  isFreeCategory,
   nameTeams,
   playsDirect,
   playsGroupRounds,
@@ -608,9 +609,9 @@ function movedStages(
   const from = previous.at(0);
   const to = next.at(0);
   if (previous.length !== 1 || next.length !== 1 || !from || !to || from === to) return moves;
-  // Individual and Dobles have divisions; Dobles mixtos is always "Mixto".
+  // Individual and Dobles have divisions; Dobles mixtos is always "Mixto", and Libre too.
   for (const modality of [INDIVIDUAL, 'Dobles'] as const) {
-    for (const category of categories) {
+    for (const category of categories.filter((name) => !isFreeCategory(name))) {
       moves.set(competitionKey(modality, category, from), competitionKey(modality, category, to));
     }
   }
@@ -866,13 +867,15 @@ function categoryFor(tournament: Tournament, given: string | null | undefined): 
 
 /**
  * Why a player has no competition in the tournament (their gender's division doesn't exist,
- * or no gender was given), or null when they have one.
+ * or no gender was given), or null when they have one. Libre is always mixed: whoever plays it
+ * has a competition whatever their gender.
  */
 function divisionProblem(
   settings: TournamentSettings,
-  player: Pick<Player, 'category' | 'gender'>,
+  player: Pick<Player, 'category' | 'gender'> & { categories?: string[] },
 ): string | null {
   if (settings.divisions.includes('Mixto')) return null;
+  if ([player.category, ...(player.categories ?? [])].some(isFreeCategory)) return null;
   if (player.gender === null) return 'falta el género (F o M)';
   const division = player.gender === 'F' ? 'Femenino' : 'Masculino';
   return settings.divisions.includes(division)
@@ -990,12 +993,12 @@ export function updatePlayer(
   const category =
     entry.category === undefined ? player.category : categoryFor(tournament, entry.category);
   const gender = entry.gender === undefined ? player.gender : entry.gender;
-  const problem = player.modalities.individual
-    ? divisionProblem(tournament.settings, { category, gender })
-    : null;
-  if (problem) throw new HttpError(400, `${player.name}: ${problem}.`);
   // The own category is swapped in the categories played (the older ones signed up for stay).
   const categories = withOwnCategory(player, category);
+  const problem = player.modalities.individual
+    ? divisionProblem(tournament.settings, { category, categories, gender })
+    : null;
+  if (problem) throw new HttpError(400, `${player.name}: ${problem}.`);
   // Their pairs must still be valid with the new gender and category (and, once in the
   // bracket, stay in the same competition); a pair's category may change with them.
   const changed = { ...player, category, gender };
@@ -1422,7 +1425,11 @@ export function previewImport(
     else delegations.push({ delegation: player.delegation, delegationCode: code });
     // Individual needs the player's division (doubles tell it in pairNotices).
     const problem = modalities.individual
-      ? divisionProblem(tournament.settings, { category: target, gender: player.gender ?? null })
+      ? divisionProblem(tournament.settings, {
+          category: target,
+          categories: marked,
+          gender: player.gender ?? null,
+        })
       : null;
     if (problem) errors.push(`${player.name}: ${problem}.`);
   }
@@ -1655,13 +1662,14 @@ function reportBadCodes(
 
 /**
  * How old a category of the sport is, by its place in the catalog (U11 = 0 … Mayores): a
- * category outside it counts as the oldest, so it never blocks anyone.
+ * category outside it counts as the oldest, so it never blocks anyone. Libre counts as
+ * Mayores (both are the adults'; anyone younger may play up into either).
  */
 function categoryAge(sport: string): (category: string) => number {
   const sportId = catalog.findSport(sport)?.id;
   const names = sportId === undefined ? [] : catalog.categoriesOfSport(sportId).map((c) => c.name);
   return (category) => {
-    const index = names.indexOf(category);
+    const index = names.indexOf(isFreeCategory(category) ? 'Mayores' : category);
     return index === -1 ? names.length : index;
   };
 }
@@ -1778,7 +1786,7 @@ function labelPairs<P extends PairSource>(
     );
     const labeled = players.flatMap((player) => {
       const label = labelIn(modality, player.modalities);
-      const category = player.category;
+      const category = groupedCategoryOf(player.category);
       if (label === null || category === null) return [];
       if (player.id !== undefined && paired.has(player.id)) return [];
       const { name, delegation, gender } = player;
@@ -1825,6 +1833,14 @@ function drawnCompetitionOf(tournament: Tournament, pair: Pair): string | null {
 }
 
 /**
+ * A player's own category for a pair or a team: Libre is played only in Individual, so whoever
+ * has it as their own pairs up in Mayores.
+ */
+function groupedCategoryOf<C extends string | null>(category: C): C | 'Mayores' {
+  return isFreeCategory(category) ? 'Mayores' : category;
+}
+
+/**
  * The category players play in together (a pair, a team): the oldest of their own ones (a
  * younger player may play up, never down). `what`: "la pareja" or "el equipo".
  */
@@ -1838,7 +1854,8 @@ function olderCategory(tournament: Tournament, players: Player[], what: string):
         `${player.name} no tiene categoría: elígela antes de formar ${what}.`,
       );
     }
-    if (oldest === null || age(player.category) > age(oldest)) oldest = player.category;
+    const own = groupedCategoryOf(player.category);
+    if (oldest === null || age(own) > age(oldest)) oldest = own;
   }
   if (oldest === null) throw new HttpError(400, `Elige los jugadores de ${what}.`);
   return oldest;
@@ -1864,6 +1881,12 @@ function pairCategoryFor(
   const category = wanted.trim();
   if (!tournament.settings.categories.includes(category)) {
     throw new HttpError(400, `La categoría «${category}» no es de este torneo.`);
+  }
+  if (isFreeCategory(category)) {
+    throw new HttpError(
+      400,
+      `Libre se juega solo en individual: ${what} no puede jugar Libre (elige Mayores u otra categoría).`,
+    );
   }
   if (age(category) < age(lowest)) {
     const older = members.find((member) => member.category === lowest);
@@ -2039,7 +2062,7 @@ function labelTeams<P extends PairSource>(
   const inTeam = new Set(tournament.teams.flatMap((team) => team.members.map(({ id }) => id)));
   const labeled = players.flatMap((player) => {
     const label = player.modalities.team;
-    const category = player.category;
+    const category = groupedCategoryOf(player.category);
     if (label === null || category === null) return [];
     if (player.id !== undefined && inTeam.has(player.id)) return [];
     const { name, delegation, gender } = player;

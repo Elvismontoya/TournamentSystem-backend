@@ -492,14 +492,14 @@ describe('Esquema y mantenimiento', () => {
 
       assert.deepEqual(
         await migrate(migrationClient(old)),
-        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
       );
       // Migration 13: the categories are named U11, U13…; Mayores stays.
       assert.deepEqual(
         (await query<{ nombre: string }>('SELECT nombre FROM categorias ORDER BY orden')).map(
           (row) => row.nombre,
         ),
-        ['U11', 'U13', 'U15', 'U19', 'U21', 'Mayores'],
+        ['U11', 'U13', 'U15', 'U19', 'U21', 'Mayores', 'Libre'],
       );
       // Migrations 6 and 10: an existing tournament's encounters last the default 2 hours.
       const [lengths] = await query<{ minutos_encuentro: number }>(

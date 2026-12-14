@@ -306,8 +306,24 @@ export function teamDivisions(divisions: Division[]): Division[] {
   return apart.length > 0 ? apart : ['Masculino', 'Femenino'];
 }
 
-/** The divisions of a modality's competitions. */
-function divisionsOfModality(modality: PlayedModality, divisions: Division[]): Division[] {
+/**
+ * «Libre» (libre integrado): the adults' category where men and women play together, whatever
+ * the tournament's divisions (Mayores keeps them apart). Individual only; it counts as old as
+ * Mayores, so anyone who may play Mayores (any younger player, playing up) may play it.
+ */
+export const FREE_CATEGORY = 'Libre';
+
+/** The category played only in Individual, always mixed. */
+export const isFreeCategory = (category: string | null | undefined): boolean =>
+  category === FREE_CATEGORY;
+
+/** The divisions of a modality's competitions in a category (none: not played in it). */
+function divisionsOfModality(
+  modality: PlayedModality,
+  category: string,
+  divisions: Division[],
+): Division[] {
+  if (isFreeCategory(category)) return modality === INDIVIDUAL ? ['Mixto'] : [];
   if (modality === 'Dobles mixtos') return ['Mixto'];
   if (modality === TEAM_MODALITY) return teamDivisions(divisions);
   return divisions;
@@ -315,12 +331,13 @@ function divisionsOfModality(modality: PlayedModality, divisions: Division[]): D
 
 /**
  * Every competition, modality by modality in the settings' order: each category in each
- * division (Dobles mixtos: each category, "Mixto"; Equipos: Masculino and Femenino apart).
+ * division (Dobles mixtos: each category, "Mixto"; Equipos: Masculino and Femenino apart;
+ * Libre: only Individual, "Mixto").
  */
 export function competitionsOf(settings: TournamentSettings): Competition[] {
   return settings.modalities.filter(isPlayedModality).flatMap((modality) =>
     settings.categories.flatMap((category) =>
-      divisionsOfModality(modality, settings.divisions).map((division) => ({
+      divisionsOfModality(modality, category, settings.divisions).map((division) => ({
         key: competitionKey(modality, category, division),
         modality,
         category,

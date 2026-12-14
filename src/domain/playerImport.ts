@@ -2,7 +2,7 @@
 // frontend), as federations send them: columns are found by their header (NUMBER, NOMBRE,
 // LIGA, CODIGO, GENERO, TEAM, IND, DB, DX, CATEG, RANKING…), in any order. CATEG is the
 // player's own category (JUVENIL = U15, PREJUVENIL = U13); an X under SUB 11 … SUB 21 (or
-// U11 … U21) or Libre signs them up for that category too. A list without
+// U11 … U21), Mayores or Libre (integrado, its own category) signs them up for that category too. A list without
 // a header row is read as "name, delegation, ranking". DB and DX hold the player's doubles and
 // mixed doubles label ("DM1", "DX2": see domain/pairs.ts) and TEAM the player's team code (the
 // teammates share it: see domain/teams.ts); a row without an X in IND and without DB, DX nor
@@ -83,7 +83,11 @@ const AGES = ['11', '13', '15', '19', '21'];
 const CATEGORY_NAMES: Record<string, string> = {
   ...Object.fromEntries(AGES.flatMap((age) => [`sub${age}`, `u${age}`].map((k) => [k, `U${age}`]))),
   mayores: 'Mayores',
-  libre: 'Mayores',
+  // Libre (integrado): men and women together, not Mayores (apart).
+  libre: 'Libre',
+  libreintegrado: 'Libre',
+  abiertointegrado: 'Libre',
+  integrado: 'Libre',
   mayoreslibre: 'Mayores',
   // The federation's names in CATEG.
   prejuvenil: 'U13',
@@ -92,11 +96,12 @@ const CATEGORY_NAMES: Record<string, string> = {
 
 /**
  * Headers of the columns marking (with an X) the categories a player signs up for:
- * SUB 11 … SUB 21 (or U11 … U21) and Libre (Mayores).
+ * SUB 11 … SUB 21 (or U11 … U21), Mayores and Libre (integrado: not Mayores).
  */
 const SIGN_UP_HEADERS = new Set([
   ...AGES.flatMap((age) => [`sub${age}`, `u${age}`]),
   'libre',
+  'libreintegrado',
   'mayores',
 ]);
 

@@ -1504,6 +1504,68 @@ describe('Crear torneo', () => {
     assert.equal(categoryOf(data, 'U11 · Mixto')?.groupStage, null);
   });
 
+  it('Libre (integrado): hombres y mujeres juntos, solo individual, aunque Mayores vaya por ramas', async () => {
+    const created = await request('POST', '', {
+      ...wizard,
+      name: 'Copa Libre',
+      modalities: ['Individual', 'Dobles'],
+      categories: ['U11', 'Mayores', 'Libre'],
+      divisions: ['Masculino'],
+    });
+    assert.equal(created.status, 201);
+    const id = `/${String(created.data.id)}`;
+    // Libre: a single mixed competition, and none in Dobles.
+    assert.deepEqual(
+      (created.data.categories as CategoryData[]).map((competition) => competition.name),
+      [
+        'U11 · Masculino',
+        'Mayores · Masculino',
+        'Libre · Mixto',
+        'Dobles · U11 · Masculino',
+        'Dobles · Mayores · Masculino',
+      ],
+    );
+
+    const header = ['NUMBER', 'NOMBRE', 'LIGA', 'GÉNERO', 'IND', 'CATEG', 'LIBRE'];
+    // A woman only in Mayores has no division in a men's tournament.
+    const apart = await request('POST', `${id}/participantes/importar`, {
+      rows: [header, ['1', 'Sofía', 'Club', 'F', 'X', 'Mayores', '']],
+      dryRun: true,
+    });
+    assert.deepEqual(apart.data.errors, ['Sofía: el torneo no tiene rama femenino.']);
+
+    const imported = await request('POST', `${id}/participantes/importar`, {
+      rows: [
+        header,
+        ['1', 'Pedro', 'Club', 'M', 'X', 'Mayores', 'X'],
+        // Her own category is Libre: she plays with the men.
+        ['2', 'Ana', 'Club', 'F', 'X', 'LIBRE', ''],
+        // A U11 may sign up for Libre (playing up, as in Mayores).
+        ['3', 'Tomás', 'Club', 'M', 'X', 'U11', 'X'],
+      ],
+    });
+    assert.equal(imported.status, 201);
+    const { data } = await request('GET', id);
+    assert.equal(categoryOf(data, 'Libre · Mixto')?.registered, 3);
+    assert.equal(categoryOf(data, 'Mayores · Masculino')?.registered, 1);
+    assert.equal(categoryOf(data, 'U11 · Masculino')?.registered, 1);
+
+    // Libre isn't played in doubles: the pair goes to Mayores.
+    const players = data.players as { id: string; name: string }[];
+    const idOf = (name: string) => players.find((player) => player.name === name)?.id;
+    const playerIds = [idOf('Pedro'), idOf('Tomás')];
+    const inFree = await request('POST', `${id}/parejas`, {
+      modality: 'Dobles',
+      playerIds,
+      category: 'Libre',
+    });
+    assert.equal(inFree.status, 400);
+    assert.match(String(inFree.data.error), /Libre se juega solo en individual/);
+    const pair = await request('POST', `${id}/parejas`, { modality: 'Dobles', playerIds });
+    assert.equal(pair.status, 201);
+    assert.equal((pair.data.added as { category: string }).category, 'Mayores');
+  });
+
   it('un grupo nuevo a mano: con jugadores de otros grupos o sin grupo, al final', async () => {
     const created = await request('POST', '', {
       ...wizard,
