@@ -1,6 +1,8 @@
-// Transmisión: the live scoreboards of the tables that are streamed. Only for the broadcast
-// (the overlay in OBS and the public page): they never change the tournament's results, which
-// are entered as always. The broadcasters (or the organizer) pick a table, load its matches one
+// Transmisión: the live scoreboards of the tables that are streamed, for the broadcast (the
+// overlay in OBS and the public page). A match loaded from the tournament also writes its
+// result there: every set closed on the scoreboard («Siguiente set» / «Terminar partido»), a
+// correction that reopens it, or a W.O. becomes the match's result in its group or bracket, as
+// if entered by hand (and with the same checks). The broadcasters (or the organizer) pick a table, load its matches one
 // after another (from the tournament or written by hand) and score them point by point; or
 // hand the table's referee link to the tablet at the table, which only scores that table (and
 // loads the next match of its queue). The overlay and the public page follow by the table's
@@ -19,9 +21,11 @@ import {
 } from '../domain/liveScore.ts';
 import { youtubeVideoId } from '../domain/youtube.ts';
 import { HttpError } from '../httpError.ts';
+import type { MatchCard } from '../models/tournament.ts';
 import type { User } from '../models/user.ts';
 import * as repo from '../repositories/live.repository.ts';
 import { findTournament, preloadTournament } from '../repositories/tournament.repository.ts';
+import { setResultFromBoard, type BoardResult } from './tournament.service.ts';
 import { tournamentView, type TournamentView } from './tournament.view.ts';
 import { boardChanged } from './liveHub.ts';
 
@@ -75,6 +79,17 @@ export interface BoardView {
   current: LiveMatchView | null;
   /** References of the tournament's matches already loaded on this table (the queue skips them). */
   loaded: string[];
+  /**
+   * Only in the answer to a change that decided something of a tournament's match (a set
+   * closed, reopened, a W.O.): whether its result was written in the tournament, and why not.
+   */
+  saved?: SavedResult;
+}
+
+/** Whether the scoreboard's result was written in the tournament's match. */
+export interface SavedResult {
+  ok: boolean;
+  message: string;
 }
 
 export interface BroadcastView {
@@ -364,22 +379,103 @@ function staffOnly(target: Target): void {
   }
 }
 
-/** Runs a change on a table's scoreboard and answers it as it is afterwards. */
+/**
+ * Runs a change on a table's scoreboard and answers it as it is afterwards (with whether the
+ * tournament's result was written, when the change decided something of its match).
+ */
 async function change(
   target: Target,
-  work: (board: repo.BoardRow, tournament: repo.LiveTournament) => Promise<void>,
+  work: (
+    board: repo.BoardRow,
+    tournament: repo.LiveTournament,
+  ) => Promise<SavedResult | null | undefined>,
 ): Promise<BoardView> {
   const { board, tournament } = target;
-  await work(board, tournament);
+  const saved = await work(board, tournament);
   afterCommit(() => {
     boardChanged(board.code);
   });
-  return boardView(board, tournament.name, true);
+  const view = await boardView(board, tournament.name, true);
+  return saved ? { ...view, saved } : view;
+}
+
+/* ---------- The tournament's result, from the scoreboard ---------- */
+
+/** What the scoreboard decided of a match: its closed sets, or who didn't show up. */
+function decidedOf(match: repo.LiveMatchRow, events: repo.StoredEvent[]): BoardResult {
+  const state = stateOf(match, events);
+  const absent = state.walkover && state.winner !== null ? (state.winner === 0 ? 1 : 0) : null;
+  return { bestOf: match.bestOf, sets: absent === null ? state.sets : [], absent };
+}
+
+/**
+ * The tournament's match a reference names: «competition|g|group|match» or
+ * «competition|k|round|match» («t» for the match for 3rd place), and «|game» for a match of a
+ * team encounter. Null for one written by hand or not understood.
+ */
+function matchOfReference(reference: string | null): {
+  category: string;
+  match: Parameters<typeof setResultFromBoard>[2];
+  game: number | null;
+} | null {
+  const found = /^(.+)\|([gk])\|(\d+|t)\|(\d+)(?:\|(\d+))?$/.exec(reference ?? '');
+  if (!found) return null;
+  const [, category = '', phase, first = '', second = ''] = found;
+  const game = found.at(5);
+  const gameIndex = game === undefined ? null : Number(game);
+  if (phase === 'g') {
+    if (first === 't') return null;
+    return {
+      category,
+      match: { phase: 'groups', groupIndex: Number(first), matchIndex: Number(second) },
+      game: gameIndex,
+    };
+  }
+  return {
+    category,
+    match:
+      first === 't'
+        ? { phase: 'thirdPlace' }
+        : { phase: 'knockout', round: Number(first), matchIndex: Number(second) },
+    game: gameIndex,
+  };
+}
+
+/**
+ * Writes what the scoreboard decided of a match loaded from the tournament, if it changed
+ * (`before` → `after`): the result of that match in its group or bracket. A refusal (its group
+ * closed, the lineup missing…) doesn't stop the scoreboard: it is told in the answer.
+ */
+async function saveResult(
+  tournament: repo.LiveTournament,
+  match: repo.LiveMatchRow,
+  before: repo.StoredEvent[],
+  after: repo.StoredEvent[],
+): Promise<SavedResult | null> {
+  const target = matchOfReference(match.reference);
+  if (!target) return null;
+  const result = decidedOf(match, after);
+  if (JSON.stringify(decidedOf(match, before)) === JSON.stringify(result)) return null;
+  await preloadTournament(tournament.slug, true);
+  try {
+    setResultFromBoard(tournament.slug, target.category, target.match, target.game, result);
+  } catch (error) {
+    if (error instanceof HttpError) {
+      return { ok: false, message: `No se guardó en el torneo: ${error.message}` };
+    }
+    throw error;
+  }
+  return { ok: true, message: 'Resultado guardado en el torneo.' };
+}
+
+/** Events of a match as they are now. */
+async function eventsNow(match: repo.LiveMatchRow): Promise<repo.StoredEvent[]> {
+  return (await repo.eventsOf([match.id])).get(match.id) ?? [];
 }
 
 /** The table's scoreboard (created if it had none). */
 export function openBoard(target: Target): Promise<BoardView> {
-  return change(target, () => Promise.resolve());
+  return change(target, () => Promise.resolve(null));
 }
 
 function name(value: string, field: string): string {
@@ -515,7 +611,7 @@ export function setServe(target: Target, serve: LiveServe): Promise<BoardView> {
 
 /** A point, a correction of the set's score, a card or a W.O. on the match on air. */
 export function addEvent(target: Target, event: LiveEvent): Promise<BoardView> {
-  return change(target, async (board) => {
+  return change(target, async (board, tournament) => {
     const match = await currentMatch(board);
     const events = (await repo.eventsOf([match.id])).get(match.id) ?? [];
     const refusal = eventRefusal(
@@ -526,6 +622,7 @@ export function addEvent(target: Target, event: LiveEvent): Promise<BoardView> {
     );
     if (refusal) throw new HttpError(409, refusal);
     await repo.insertEvent(match.id, event);
+    return saveResult(tournament, match, events, await eventsNow(match));
   });
 }
 
@@ -534,7 +631,7 @@ export function addEvent(target: Target, event: LiveEvent): Promise<BoardView> {
  * ended, counts for its winner and the points go back to 0. A 409 while the set is played.
  */
 export function nextSet(target: Target): Promise<BoardView> {
-  return change(target, async (board) => {
+  return change(target, async (board, tournament) => {
     const match = await currentMatch(board);
     const events = (await repo.eventsOf([match.id])).get(match.id) ?? [];
     // Its side is who won the set left on the scoreboard (any side if there is none: refused).
@@ -547,15 +644,53 @@ export function nextSet(target: Target): Promise<BoardView> {
     );
     if (refusal) throw new HttpError(409, refusal);
     await repo.insertEvent(match.id, event);
+    return saveResult(tournament, match, events, await eventsNow(match));
+  });
+}
+
+/** The cards a card takes with it when it goes: an A its AR1 and AR2, an AR1 its AR2. */
+const LATER_CARDS: Record<MatchCard, MatchCard[]> = {
+  A: ['AR1', 'AR2'],
+  AR1: ['AR2'],
+  AR2: [],
+  TO: [],
+};
+
+/**
+ * Takes a card (or the time-out) of one side off the match on air, given by mistake: its last
+ * one, with the later yellow/reds of that side (an A takes its AR1 and AR2). It leaves the
+ * overlay too. The score doesn't change (cards don't go to the tournament's result).
+ */
+export function removeCard(target: Target, side: Side, card: MatchCard): Promise<BoardView> {
+  return change(target, async (board) => {
+    const match = await currentMatch(board);
+    const events = await eventsNow(match);
+    const own = events.filter(
+      (stored) => stored.event.type === 'card' && stored.event.side === side,
+    );
+    const given = own.findLast(
+      (stored) => stored.event.type === 'card' && stored.event.card === card,
+    );
+    if (!given) throw new HttpError(409, 'Esa tarjeta no está en el marcador.');
+    const later = own.filter(
+      (stored) =>
+        stored.order > given.order &&
+        stored.event.type === 'card' &&
+        LATER_CARDS[card].includes(stored.event.card),
+    );
+    await repo.deleteEvents(match.id, [given.order, ...later.map((stored) => stored.order)]);
   });
 }
 
 /** Undoes the last thing on the match on air: its last event, or else the serve picked. */
 export function undo(target: Target): Promise<BoardView> {
   staffOnly(target);
-  return change(target, async (board) => {
+  return change(target, async (board, tournament) => {
     const match = await currentMatch(board);
-    if (await repo.deleteLastEvent(match.id)) return;
+    const events = await eventsNow(match);
+    if (await repo.deleteLastEvent(match.id)) {
+      return saveResult(tournament, match, events, await eventsNow(match));
+    }
     if (match.serve === null) throw new HttpError(409, 'No hay nada que deshacer.');
     await repo.setServe(match.id, null);
   });

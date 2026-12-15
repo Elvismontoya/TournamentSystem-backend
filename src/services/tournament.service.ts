@@ -3658,3 +3658,80 @@ export function setEncounterGameWalkover(
     withWalkover(results, key, rules.setsPerMatch, absent),
   );
 }
+
+/* ---------- From the live scoreboard (Transmisión) ---------- */
+
+/** What a match's live scoreboard decided: its closed sets, or who didn't show up. */
+export interface BoardResult {
+  /** Best of N the scoreboard played (must be the tournament's for that match). */
+  bestOf: number;
+  /** Scores of the sets closed on the scoreboard («Siguiente set» / «Terminar partido»). */
+  sets: [number, number][];
+  /** The side that didn't show up (W.O.), or null. */
+  absent: 0 | 1 | null;
+}
+
+/** The result a scoreboard gives, as the tournament keeps it (null: nothing decided yet). */
+function resultFromBoard(board: BoardResult, rules: GroupRules): MatchResult | null {
+  if (board.bestOf !== rules.setsPerMatch) {
+    throw new HttpError(
+      409,
+      `El marcador se jugó al mejor de ${String(board.bestOf)} y el torneo es al mejor de ${String(rules.setsPerMatch)}: carga el resultado a mano.`,
+    );
+  }
+  const sets = emptySets(rules);
+  if (board.absent !== null) return { sets, walkover: board.absent };
+  if (board.sets.length === 0) return null;
+  if (rules.scoring === 'sets') {
+    const won: [number, number] = [0, 0];
+    for (const [a, b] of board.sets) won[a > b ? 0 : 1] += 1;
+    return { sets, score: won };
+  }
+  return { sets: sets.map((empty, index) => board.sets[index] ?? empty) };
+}
+
+/**
+ * Writes what a match's live scoreboard decided as the match's result (it replaces what was
+ * entered): its closed sets, or the W.O. In a team encounter, `game` is its match (0-4). The
+ * same checks as entering it by hand: a 409/404 says why it couldn't be written.
+ */
+export function setResultFromBoard(
+  tournamentId: string,
+  category: string,
+  match: ScheduleTarget | { phase: 'thirdPlace' },
+  game: number | null,
+  board: BoardResult,
+): void {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  // The match for 3rd place goes with the final's round, as the second match of it.
+  const target: ScheduleTarget =
+    match.phase === 'thirdPlace'
+      ? {
+          phase: 'knockout',
+          round: (knockoutRoundsOf(scope)?.rounds.length ?? 0) - 1,
+          matchIndex: 1,
+        }
+      : match;
+  const replace = (results: Results, key: string, rules: GroupRules): Results => {
+    const result = resultFromBoard(board, rules);
+    const others = Object.fromEntries(
+      Object.entries(results).filter(([candidate]) => candidate !== key),
+    );
+    return result ? { ...others, [key]: result } : others;
+  };
+  if (scope.modality === TEAM_MODALITY) {
+    if (game === null) {
+      throw new HttpError(400, 'En equipos se carga cada partido del encuentro.');
+    }
+    updateEncounterGame(tournamentId, category, target, game, replace);
+    return;
+  }
+  if (target.phase === 'groups') {
+    const key = requireMatch(scope, target.groupIndex, target.matchIndex);
+    scope.results = replace(scope.results, key, scope.settings.groupRules);
+  } else {
+    const key = requireKnockoutMatch(scope, target.round, target.matchIndex);
+    scope.knockoutResults = replace(scope.knockoutResults, key, knockoutRulesOf(scope));
+  }
+  saveScope(owner, scope);
+}

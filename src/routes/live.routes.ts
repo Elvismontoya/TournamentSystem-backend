@@ -44,12 +44,14 @@ broadcastRouter.post(`${table}/partido/eventos`, controller.addEvent);
 broadcastRouter.post(`${table}/partido/siguiente-set`, controller.nextSet);
 broadcastRouter.put(`${table}/partido/nombres`, controller.renameMatch);
 broadcastRouter.delete(`${table}/partido/eventos/ultimo`, controller.undo);
+// A card (or the time-out) given by mistake: its last one of that side (an A takes AR1, AR2).
+broadcastRouter.delete(`${table}/partido/tarjetas/:side/:card`, controller.removeCard);
 
 /**
  * The table's referee, by its link (no login: the tablet or phone at the table). Only the match
- * on air: the serve, points, corrections, cards, W.O., next set / end of the match, the names;
- * and loading the next match of the table's queue (the tournament, read only, gives it). Not
- * the links, the YouTube video, other tables, nor taking a match off.
+ * on air: the serve, points, corrections, cards (and taking one off), W.O., next set / end of
+ * the match, the names; and loading the next match of the table's queue (the tournament, read
+ * only, gives it). Not the links, the YouTube video, other tables, nor taking a match off.
  */
 export const refereeRouter = Router();
 
@@ -60,6 +62,7 @@ refereeRouter.put('/:code/partido/saque', controller.setServe);
 refereeRouter.post('/:code/partido/eventos', controller.addEvent);
 refereeRouter.post('/:code/partido/siguiente-set', controller.nextSet);
 refereeRouter.put('/:code/partido/nombres', controller.renameMatch);
+refereeRouter.delete('/:code/partido/tarjetas/:side/:card', controller.removeCard);
 
 export const publicLiveRouter = Router();
 

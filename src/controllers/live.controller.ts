@@ -184,6 +184,16 @@ export const nextSet: RequestHandler = async (request, response) => {
   response.json(await service.nextSet(await target(request, response)));
 };
 
+export const removeCard: RequestHandler = async (request, response) => {
+  response.json(
+    await service.removeCard(
+      await target(request, response),
+      side(Number(request.params.side), 'side'),
+      card(request.params.card),
+    ),
+  );
+};
+
 export const undo: RequestHandler = async (request, response) => {
   response.json(await service.undo(await target(request, response)));
 };

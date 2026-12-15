@@ -415,6 +415,15 @@ export async function insertEvent(matchId: string, event: LiveEvent): Promise<vo
   );
 }
 
+/** Deletes some of the match's events (by their order). */
+export async function deleteEvents(matchId: string, orders: number[]): Promise<void> {
+  if (orders.length === 0) return;
+  await sql().query(
+    'DELETE FROM marcador_eventos WHERE partido_id = $1 AND orden = ANY($2::int[])',
+    [matchId, orders],
+  );
+}
+
 /** Deletes the match's last event. Returns false if it had none. */
 export async function deleteLastEvent(matchId: string): Promise<boolean> {
   const rows = await sql().query(

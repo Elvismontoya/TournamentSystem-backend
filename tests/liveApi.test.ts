@@ -245,6 +245,29 @@ describe('Transmisión: marcador de una mesa', () => {
     );
   });
 
+  it('una tarjeta dada por error se quita (la A con sus AR1 y AR2)', async () => {
+    const remove = (side: number, card: string) =>
+      call('DELETE', `${mesa(1)}/partido/tarjetas/${String(side)}/${card}`);
+    await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 1, card: 'AR1' });
+    await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 0, card: 'A' });
+    let view = board((await remove(1, 'A')).data);
+    assert.deepEqual(view.current?.state.cards, [['TO', 'A'], []]);
+    // The time-out goes too, and can be asked for again.
+    view = board((await remove(0, 'TO')).data);
+    assert.deepEqual(view.current?.state.cards, [['A'], []]);
+    assert.equal(view.current.timeouts[0], null);
+    assert.equal((await remove(1, 'A')).status, 409);
+    assert.equal((await remove(2, 'A')).status, 400);
+    assert.equal((await remove(0, 'X')).status, 400);
+    view = board((await remove(0, 'A')).data);
+    assert.deepEqual(view.current?.state.cards, [[], []]);
+    view = board(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 0, card: 'TO' }))
+        .data,
+    );
+    assert.deepEqual(view.current?.state.cards, [['TO'], []]);
+  });
+
   it('el ajuste corrige el set y el W.O. termina el partido', async () => {
     let view = board(
       (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'adjust', points: [9, 7] })).data,
@@ -261,7 +284,7 @@ describe('Transmisión: marcador de una mesa', () => {
     );
   });
 
-  it('nunca toca los resultados del torneo', async () => {
+  it('un partido que no es del torneo no toca sus resultados', async () => {
     const tournament = await call('GET', `/torneos/${slug}`);
     assert.equal(tournament.status, 200);
     const categories = tournament.data.categories as { groupStage: unknown }[];
@@ -562,6 +585,12 @@ describe('Transmisión: árbitro de la mesa (su enlace, sin sesión)', () => {
       200,
     );
 
+    // Cards: given and taken off by the referee too.
+    await referee('POST', '/partido/eventos', { type: 'card', side: 1, card: 'A' });
+    const removed = await referee('DELETE', '/partido/tarjetas/1/A');
+    assert.equal(removed.status, 200);
+    assert.deepEqual(board(removed.data).current?.state.cards, [[], []]);
+
     // Not the links, the YouTube video, nor taking the match off.
     assert.equal((await referee('POST', '/codigo')).status, 404);
     assert.equal((await referee('PUT', '/youtube', { url: null })).status, 404);
@@ -586,5 +615,113 @@ describe('Transmisión: árbitro de la mesa (su enlace, sin sesión)', () => {
     assert.equal((await call('GET', `/arbitro/${renewed}`, undefined, '')).status, 200);
     // Only the broadcast's team renews it.
     assert.equal((await call('POST', `${mesa(2)}/codigo-arbitro`, undefined, '')).status, 401);
+  });
+});
+
+describe('Transmisión: el resultado pasa al torneo', () => {
+  interface OfficialMatch {
+    result: { sets: [number | null, number | null][]; walkover?: 0 | 1 };
+    summary: { finished: boolean; winner: 0 | 1 | null };
+  }
+  const STAGE = encodeURIComponent('U15 · Masculino');
+  const official = async (matchIndex: number): Promise<OfficialMatch> => {
+    const { data } = await call('GET', `/torneos/${slug}`);
+    const competition = (
+      data.categories as {
+        name: string;
+        groupStage: { groups: { matches: OfficialMatch[] }[] } | null;
+      }[]
+    ).find((category) => category.name === 'U15 · Masculino');
+    const match = competition?.groupStage?.groups[0]?.matches[matchIndex];
+    assert.ok(match);
+    return match;
+  };
+  const load = (matchIndex: number, bestOf: number | null = null) =>
+    call('POST', `${mesa(3)}/partidos`, {
+      reference: `U15 · Masculino|g|0|${String(matchIndex)}`,
+      competition: 'U15 · Masculino',
+      phase: 'Grupo 1',
+      players: [['A'], ['B']],
+      bestOf,
+      stage: 'grupos',
+    });
+  const adjust = (points: [number, number]) =>
+    call('POST', `${mesa(3)}/partido/eventos`, { type: 'adjust', points });
+  const nextSet = () => call('POST', `${mesa(3)}/partido/siguiente-set`);
+  const saved = (data: Record<string, unknown>) =>
+    (data as { saved?: { ok: boolean; message: string } }).saved;
+
+  it('cada set cerrado queda como resultado del partido en su grupo', async () => {
+    for (const name of ['Ana Ruiz', 'Beto Gil', 'Caro Paz']) {
+      const added = await call('POST', `/torneos/${slug}/participantes`, {
+        name,
+        gender: 'M',
+        delegation: 'Club',
+        ranking: null,
+        category: 'U15',
+      });
+      assert.equal(added.status, 201);
+    }
+    const drawn = await call('POST', `/torneos/${slug}/categorias/${STAGE}/grupos/sorteo`, {
+      groupSize: 3,
+    });
+    assert.equal(drawn.status, 200);
+
+    assert.equal((await load(0)).status, 200);
+    await call('PUT', `${mesa(3)}/partido/saque`, { side: 0 });
+    // A point decides nothing yet.
+    const point = await call('POST', `${mesa(3)}/partido/eventos`, { type: 'point', side: 0 });
+    assert.equal(saved(point.data), undefined);
+    await adjust([11, 5]);
+    const first = await nextSet();
+    assert.deepEqual(saved(first.data), { ok: true, message: 'Resultado guardado en el torneo.' });
+    assert.deepEqual((await official(0)).result.sets, [
+      [11, 5],
+      [null, null],
+      [null, null],
+    ]);
+
+    await adjust([11, 7]);
+    await nextSet();
+    const { summary } = await official(0);
+    assert.equal(summary.finished, true);
+    assert.equal(summary.winner, 0);
+  });
+
+  it('el − que reabre el partido también lo corrige en el torneo', async () => {
+    const reopened = await adjust([9, 11]);
+    assert.equal(saved(reopened.data)?.ok, true);
+    let match = await official(0);
+    assert.equal(match.summary.finished, false);
+    assert.deepEqual(match.result.sets[1], [null, null]);
+    await nextSet();
+    match = await official(0);
+    assert.deepEqual(match.result.sets.slice(0, 2), [
+      [11, 5],
+      [9, 11],
+    ]);
+  });
+
+  it('el W.O. también; y si no se puede guardar, el marcador sigue y lo avisa', async () => {
+    await load(1);
+    const walkover = await call('POST', `${mesa(3)}/partido/eventos`, {
+      type: 'walkover',
+      side: 1,
+    });
+    assert.equal(saved(walkover.data)?.ok, true);
+    const match = await official(1);
+    assert.equal(match.result.walkover, 0);
+    assert.equal(match.summary.winner, 1);
+
+    // Played to best of 5 on the scoreboard, the group plays best of 3: not written.
+    await load(2, 5);
+    await call('PUT', `${mesa(3)}/partido/saque`, { side: 0 });
+    await adjust([11, 2]);
+    const refused = await nextSet();
+    assert.equal(refused.status, 200);
+    assert.equal(saved(refused.data)?.ok, false);
+    assert.match(saved(refused.data)?.message ?? '', /mejor de 5.*mejor de 3/);
+    assert.deepEqual(board(refused.data).current?.state.setsWon, [1, 0]);
+    assert.deepEqual((await official(2)).result.sets[0], [null, null]);
   });
 });
