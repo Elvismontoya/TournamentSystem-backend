@@ -2365,6 +2365,28 @@ export function drawTournamentGroups(
 }
 
 /**
+ * Deletes the group draw (every round, in «Grupos sucesivos») while no group match has a
+ * result: the competition goes back to before the draw, as if never drawn. The bracket drawn
+ * from those groups goes with it, and so do the matches' schedule and cards. The program's
+ * cells stay (a new draw fills them again), as when drawing again.
+ */
+export function deleteGroupDraw(tournamentId: string, category: string): TournamentView {
+  const { tournament: owner, scope } = loadScope(tournamentId, category);
+  if (!scope.groups) throw new HttpError(409, 'Los grupos no están sorteados.');
+  requireGroupStageOpen(scope);
+  if (hasResults(scope)) {
+    throw new HttpError(409, 'Ya hay resultados cargados: el sorteo de grupos no se puede borrar.');
+  }
+  scope.groups = null;
+  scope.results = {};
+  scope.knockout = null;
+  scope.knockoutResults = {};
+  scope.schedule = {};
+  scope.cards = {};
+  return saveScope(owner, scope);
+}
+
+/**
  * The players (Equipos: teams) of a group set by hand: 3-6 (3-20 in «Todos contra todos»),
  * none repeated, all playing it.
  */

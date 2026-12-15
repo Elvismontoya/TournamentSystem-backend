@@ -325,6 +325,10 @@ export const drawGroups: RequestHandler = (request, response) => {
   response.json(service.drawTournamentGroups(id(request), category(request), groupSize));
 };
 
+export const deleteGroupDraw: RequestHandler = (request, response) => {
+  response.json(service.deleteGroupDraw(id(request), category(request)));
+};
+
 export const setGroupPlayers: RequestHandler = (request, response) => {
   const { playerIds } = body(request);
   if (!Array.isArray(playerIds) || !playerIds.every((value) => typeof value === 'string')) {

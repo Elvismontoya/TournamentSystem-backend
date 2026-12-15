@@ -173,6 +173,16 @@ describe('Grupos sucesivos', () => {
     assert.equal(removeFirst.status, 409);
   });
 
+  it('el sorteo se borra sin resultados y libera el formato', async () => {
+    const deleted = await request('DELETE', `${STAGE}/grupos/sorteo`);
+    assert.equal(deleted.status, 200);
+    assert.equal(categoryOf(deleted.data).groupStage, null);
+    assert.equal(categoryOf(deleted.data).groupRounds, null);
+    assert.equal((deleted.data.settings as { formatLocked: boolean }).formatLocked, false);
+    const { data } = await request('POST', `${STAGE}/grupos/sorteo`, { groupSize: 4 });
+    assert.equal(groupsOf(data).length, 3);
+  });
+
   it('el formato no se cambia con el individual sorteado', async () => {
     const { data } = await request('GET', ID);
     const settings = data.settings as Record<string, unknown>;

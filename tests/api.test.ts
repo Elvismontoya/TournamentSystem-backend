@@ -231,6 +231,15 @@ describe('API del torneo', () => {
     const invalid = await call('POST', '/grupos/sorteo', { groupSize: 9 });
     assert.equal(invalid.status, 400);
 
+    // Drawn and deleted: back to before the draw (once only).
+    assert.equal((await call('POST', '/grupos/sorteo', { groupSize: 3 })).status, 200);
+    const deleted = await call('DELETE', '/grupos/sorteo');
+    assert.equal(deleted.status, 200);
+    assert.equal((deleted.data as unknown as View).groupStage, null);
+    const again = await call('DELETE', '/grupos/sorteo');
+    assert.equal(again.status, 409);
+    assert.match(String(again.data.error), /no están sorteados/);
+
     const drawn = await call('POST', '/grupos/sorteo', { groupSize: 4 });
     const view = drawn.data as unknown as View;
     assert.equal(drawn.status, 200);
@@ -255,6 +264,9 @@ describe('API del torneo', () => {
 
     const redraw = await call('POST', '/grupos/sorteo', { groupSize: 4 });
     assert.equal(redraw.status, 409);
+    const deleted = await call('DELETE', '/grupos/sorteo');
+    assert.equal(deleted.status, 409);
+    assert.match(String(deleted.data.error), /no se puede borrar/);
   });
 
   it('W.O.: el ausente pierde 3-0 y no se pueden cargar sets encima', async () => {

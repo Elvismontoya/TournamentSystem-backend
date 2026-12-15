@@ -53,6 +53,8 @@ tournamentsRouter.delete(`${base}/equipos/:teamId`, owner, controller.removeTeam
 // Group stage
 tournamentsRouter.get(`${stage}/grupos/vista-previa`, owner, controller.previewGroupDraw);
 tournamentsRouter.post(`${stage}/grupos/sorteo`, owner, controller.drawGroups);
+// Deletes the group draw (and the bracket drawn from it) while no group match has a result.
+tournamentsRouter.delete(`${stage}/grupos/sorteo`, owner, controller.deleteGroupDraw);
 // A group added by hand (after the draw), with players taken from others or without one.
 tournamentsRouter.post(`${stage}/grupos`, owner, controller.addGroup);
 tournamentsRouter.put(`${stage}/grupos/:groupIndex/jugadores`, owner, controller.setGroupPlayers);
