@@ -260,6 +260,20 @@ export function playsGroupRounds(scope: {
 }
 
 /**
+ * «Todos contra todos»: Individual plays a single group with every player (any number of
+ * them), whose table is the final ranking; the other modalities play groups and bracket.
+ */
+export const ROUND_ROBIN_FORMAT = 'Todos contra todos';
+
+/** The competition is one group with everyone (Individual in «Todos contra todos»). */
+export function playsRoundRobin(scope: {
+  settings: Pick<TournamentSettings, 'format'>;
+  modality: PlayedModality;
+}): boolean {
+  return scope.settings.format === ROUND_ROBIN_FORMAT && scope.modality === INDIVIDUAL;
+}
+
+/**
  * Modalities with their competitions: Individual and Equipos (groups, then the bracket) and
  * the pairs' ones (straight to the bracket).
  */

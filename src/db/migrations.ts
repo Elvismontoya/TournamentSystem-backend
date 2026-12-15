@@ -952,6 +952,17 @@ ALTER TABLE marcadores
   ADD CONSTRAINT marcadores_codigo_arbitro_check CHECK (codigo_arbitro ~ '^[A-Za-z0-9_-]{16,64}$');
 `;
 
+/**
+ * «Todos contra todos» is played: Individual is one group with every player, so a group can
+ * have more than 6 (the position in it is only ≥ 1).
+ */
+const ROUND_ROBIN = `
+UPDATE formatos SET disponible = true WHERE codigo = 'todos-contra-todos';
+ALTER TABLE grupo_integrantes
+  DROP CONSTRAINT grupo_integrantes_posicion_check,
+  ADD CONSTRAINT grupo_integrantes_posicion_check CHECK (posicion >= 1);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -978,6 +989,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 19, name: 'delegación de cada lado en el marcador', sql: LIVE_DELEGATIONS },
   { version: 20, name: 'siguiente set en el marcador', sql: LIVE_NEXT_SET },
   { version: 21, name: 'enlace de árbitro de cada mesa', sql: REFEREE_LINKS },
+  { version: 22, name: 'todos contra todos', sql: ROUND_ROBIN },
 ];
 
 /** What the migrations need from the database. */

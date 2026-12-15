@@ -75,6 +75,7 @@ import {
   groupEntrants,
   playsDirect,
   playsGroupRounds,
+  playsRoundRobin,
   scheduleKey,
   scopeOf,
   teamRankedOf,
@@ -637,7 +638,32 @@ function singleGroupRanking(scope: CategoryScope): RankingEntry[] | null {
     }));
 }
 
+/** «Todos contra todos»: 1st champion, 2nd runner-up, 3rd third, then 4.º puesto, 5.º… */
+const roundRobinPlace = (position: number): string =>
+  SINGLE_GROUP_PLACES[position - 1] ?? `${String(position)}.º puesto`;
+
+/**
+ * Final ranking of «Todos contra todos»: every player at their place in the group's table,
+ * once every match is played and no tie is left to draw (null before).
+ */
+function roundRobinRanking(scope: CategoryScope): RankingEntry[] | null {
+  const group = scope.groups?.at(0);
+  if (!group || !isSingleGroup(scope)) return null;
+  const rules = scope.settings.groupRules;
+  if (countFinished(group, 0, scope.results, rules) < matchCount(group)) return null;
+  const table = computeGroupTable(group, 0, scope.results, rules);
+  if (table.rows.some((row) => row.tieUnresolved)) return null;
+  return table.rows
+    .toSorted((a, b) => a.position - b.position)
+    .map((row) => ({
+      position: row.position,
+      player: row.player,
+      reached: roundRobinPlace(row.position),
+    }));
+}
+
 function rankingOf(tournament: CategoryScope): RankingEntry[] | null {
+  if (playsRoundRobin(tournament)) return roundRobinRanking(tournament);
   if (playsGroupRounds(tournament)) {
     const { groups, results, settings } = tournament;
     return groups ? groupRoundsRanking(splitRounds(groups, results), settings.groupRules) : null;
@@ -661,9 +687,12 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
   const { groupRules: rules } = tournament.settings;
   if (!groups) return null;
   const rounds = playsGroupRounds(tournament) ? splitRounds(groups, results) : null;
+  const roundRobin = playsRoundRobin(tournament);
   // «Grupos sucesivos»: the 1st and 2nd go on, and nobody from the final group (every
-  // unresolved tie there needs a draw: it decides the podium).
+  // unresolved tie there needs a draw: it decides the podium). «Todos contra todos»: nobody
+  // goes on, its group is the final ranking (every place counts: any tie needs a draw).
   const cutOf = (groupIndex: number): number => {
+    if (roundRobin) return 0;
     if (!rounds) return tournament.settings.qualifiersPerGroup;
     const round = storedRoundAt(rounds, groupIndex);
     return round && isFinalRound(round) ? 0 : ROUND_QUALIFIERS;
@@ -675,7 +704,7 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
     const table = computeGroupTable(group, groupIndex, results, rules);
     const unresolved = table.rows.filter((row) => row.tieUnresolved);
     const cut = cutOf(groupIndex);
-    const final = rounds !== null && cut === 0;
+    const final = (rounds !== null || roundRobin) && cut === 0;
     return {
       name: group.name,
       round: roundOf(group),
@@ -729,7 +758,10 @@ function groupStageOf(tournament: CategoryScope, plan: ProgramPlan): GroupStageV
     played: views.reduce((sum, group) => sum + group.finished, 0),
     total: views.reduce((sum, group) => sum + group.total, 0),
     hasResults: views.some((group) => group.hasResults),
-    knockoutSize: rounds ? 0 : bracketSize(groups.length * tournament.settings.qualifiersPerGroup),
+    knockoutSize:
+      rounds || roundRobin
+        ? 0
+        : bracketSize(groups.length * tournament.settings.qualifiersPerGroup),
   };
 }
 
@@ -771,7 +803,10 @@ function seedsOf(tournament: CategoryScope): Participant[] {
   if (!settings.seeded) return [];
   if (!groups) {
     const players = sortByRanking<Participant>(groupEntrants(tournament), teamRankedOf(settings));
-    return players.slice(0, groupCountFor(players.length, settings.defaultGroupSize));
+    const groupCount = playsRoundRobin(tournament)
+      ? 1
+      : groupCountFor(players.length, settings.defaultGroupSize);
+    return players.slice(0, groupCount);
   }
   // The draw puts each seed first in its group (player 1): that's who heads it, even when
   // nobody has a ranking. In «Grupos sucesivos», the draw's groups: the 1st round's.
@@ -806,10 +841,12 @@ function categoryView(
   plan: ProgramPlan,
 ): CategoryView {
   const rounds = playsGroupRounds(scope);
-  const knockout = isSingleGroup(scope) || rounds ? null : knockoutOf(scope, plan);
+  const roundRobin = playsRoundRobin(scope);
   const singleGroup = isSingleGroup(scope);
-  // Its table (single group) or the final group (successive rounds) decides it, not a bracket.
-  const byGroups = singleGroup || rounds;
+  // Its table (single group, everyone against everyone) or the final group (successive
+  // rounds) decides it, not a bracket.
+  const byGroups = singleGroup || rounds || roundRobin;
+  const knockout = byGroups ? null : knockoutOf(scope, plan);
   const direct = playsDirect(scope);
   const entrants = direct ? directEntrants(scope) : [];
   // Doubles with a single pair, or Equipos with a single team (and no bracket): nobody to play,

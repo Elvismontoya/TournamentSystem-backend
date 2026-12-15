@@ -116,6 +116,7 @@ import {
   nameTeams,
   playsDirect,
   playsGroupRounds,
+  playsRoundRobin,
   teamDivisions,
   teamRankedOf,
   type Competition,
@@ -2306,10 +2307,13 @@ export function previewGroupDraw(
   category: string,
   groupSize: number,
 ): DrawPreview {
-  validateGroupSize(groupSize);
   const { scope: tournament } = loadScope(tournamentId, category);
   const { settings } = tournament;
-  return drawPreview(groupEntrants(tournament), groupSize, settings.seeded, teamRankedOf(settings));
+  const players = groupEntrants(tournament);
+  // «Todos contra todos»: one group with everyone, whatever size was asked for.
+  const size = playsRoundRobin(tournament) ? Math.max(players.length, MIN_GROUP_SIZE) : groupSize;
+  if (!playsRoundRobin(tournament)) validateGroupSize(groupSize);
+  return drawPreview(players, size, settings.seeded, teamRankedOf(settings));
 }
 
 export function drawTournamentGroups(
@@ -2321,7 +2325,8 @@ export function drawTournamentGroups(
   if (isDirectKnockout(competition)) {
     throw new HttpError(409, 'En dobles no hay grupos: las parejas van directo a la llave.');
   }
-  validateGroupSize(groupSize);
+  const roundRobin = playsRoundRobin(tournament);
+  if (!roundRobin) validateGroupSize(groupSize);
   requireGroupStageOpen(tournament);
   // Individual players, or teams in Equipos.
   const players: Participant[] = groupEntrants(tournament);
@@ -2338,7 +2343,7 @@ export function drawTournamentGroups(
   }
   tournament.groups = drawGroups(
     players,
-    groupCountFor(players.length, groupSize),
+    roundRobin ? 1 : groupCountFor(players.length, groupSize),
     Math.random,
     tournament.settings.seeded,
     teamRankedOf(tournament.settings),
@@ -2352,9 +2357,16 @@ export function drawTournamentGroups(
   return saveScope(owner, tournament);
 }
 
-/** The players (Equipos: teams) of a group set by hand: 3-6, none repeated, all playing it. */
+/**
+ * The players (Equipos: teams) of a group set by hand: 3-6 (at least 3 and no maximum in
+ * «Todos contra todos»), none repeated, all playing it.
+ */
 function groupParticipants(tournament: CategoryScope, playerIds: string[]): Participant[] {
-  if (playerIds.length < MIN_GROUP_SIZE || playerIds.length > MAX_GROUP_SIZE) {
+  if (playsRoundRobin(tournament)) {
+    if (playerIds.length < MIN_GROUP_SIZE) {
+      throw new HttpError(400, `El grupo necesita al menos ${String(MIN_GROUP_SIZE)} jugadores.`);
+    }
+  } else if (playerIds.length < MIN_GROUP_SIZE || playerIds.length > MAX_GROUP_SIZE) {
     throw new HttpError(
       400,
       `Un grupo necesita entre ${String(MIN_GROUP_SIZE)} y ${String(MAX_GROUP_SIZE)} jugadores.`,
@@ -2381,7 +2393,7 @@ function groupParticipants(tournament: CategoryScope, playerIds: string[]): Part
 /**
  * A group added by hand at the end, with players taken from other groups (which lose those
  * matches' results) or without one. Not once the bracket is drawn (it counts the groups) nor,
- * in «Grupos sucesivos», after the 1st round.
+ * in «Grupos sucesivos», after the 1st round. Never in «Todos contra todos» (one group only).
  */
 export function addGroupByHand(
   tournamentId: string,
@@ -2391,6 +2403,12 @@ export function addGroupByHand(
   const { tournament: owner, scope: tournament } = loadScope(tournamentId, category);
   const groups = requireGroups(tournament);
   requireGroupStageOpen(tournament);
+  if (playsRoundRobin(tournament)) {
+    throw new HttpError(
+      409,
+      'En «Todos contra todos» hay un solo grupo con todos: agrega al jugador editando ese grupo.',
+    );
+  }
   if (tournament.knockout) {
     throw new HttpError(
       409,
@@ -2891,6 +2909,12 @@ export function drawTournamentKnockout(tournamentId: string, category: string): 
     throw new HttpError(
       409,
       'En «Grupos sucesivos» el individual no tiene llaves: se juegan rondas de grupos hasta el grupo final.',
+    );
+  }
+  if (playsRoundRobin(tournament)) {
+    throw new HttpError(
+      409,
+      'En «Todos contra todos» el individual no tiene llaves: la tabla del grupo es el resultado final.',
     );
   }
   const groups = requireGroups(tournament);
