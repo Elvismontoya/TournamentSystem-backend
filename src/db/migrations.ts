@@ -954,13 +954,13 @@ ALTER TABLE marcadores
 
 /**
  * «Todos contra todos» is played: Individual is one group with every player, so a group can
- * have more than 6 (the position in it is only ≥ 1).
+ * have up to 20 (its positions 1-20).
  */
 const ROUND_ROBIN = `
 UPDATE formatos SET disponible = true WHERE codigo = 'todos-contra-todos';
 ALTER TABLE grupo_integrantes
   DROP CONSTRAINT grupo_integrantes_posicion_check,
-  ADD CONSTRAINT grupo_integrantes_posicion_check CHECK (posicion >= 1);
+  ADD CONSTRAINT grupo_integrantes_posicion_check CHECK (posicion BETWEEN 1 AND 20);
 `;
 
 export const MIGRATIONS: Migration[] = [

@@ -1,5 +1,5 @@
 // «Todos contra todos» through the API: Individual plays one group with every player (more
-// than 6 too), whose table is the final ranking, each player at their place.
+// than 6 too, up to 20), whose table is the final ranking, each player at their place.
 // Run with: npm test
 
 import assert from 'node:assert/strict';
@@ -189,5 +189,23 @@ describe('Todos contra todos', () => {
         [10, 'Jugador 1', '10.º puesto'],
       ],
     );
+  });
+
+  it('juegan hasta 20: con 21 no se sortea ni se edita el grupo', async () => {
+    for (let ranking = 11; ranking <= 21; ranking++) await register(ranking);
+    const draw = await request('POST', `${STAGE}/grupos/sorteo`, { groupSize: 4 });
+    assert.equal(draw.status, 409);
+    assert.match(String(draw.data.error), /hasta 20 jugadores y en esta categoría hay 21/);
+    const { data } = await request('GET', ID);
+    const all = (data.players as PlayerData[]).map((player) => player.id);
+    assert.equal(all.length, 21);
+    const edited = await request('PUT', `${STAGE}/grupos/0/jugadores`, { playerIds: all });
+    assert.equal(edited.status, 400);
+    assert.match(String(edited.data.error), /entre 3 y 20 jugadores/);
+    const twenty = await request('PUT', `${STAGE}/grupos/0/jugadores`, {
+      playerIds: all.slice(0, 20),
+    });
+    assert.equal(twenty.status, 200);
+    assert.equal(groupOf(twenty.data).players.length, 20);
   });
 });

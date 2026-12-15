@@ -260,10 +260,13 @@ export function playsGroupRounds(scope: {
 }
 
 /**
- * «Todos contra todos»: Individual plays a single group with every player (any number of
- * them), whose table is the final ranking; the other modalities play groups and bracket.
+ * «Todos contra todos»: Individual plays a single group with every player (3 to 20), whose
+ * table is the final ranking; the other modalities play groups and bracket.
  */
 export const ROUND_ROBIN_FORMAT = 'Todos contra todos';
+
+/** Most players in «Todos contra todos» (20 make 190 matches). */
+export const ROUND_ROBIN_MAX_PLAYERS = 20;
 
 /** The competition is one group with everyone (Individual in «Todos contra todos»). */
 export function playsRoundRobin(scope: {

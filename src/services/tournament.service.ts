@@ -117,6 +117,7 @@ import {
   playsDirect,
   playsGroupRounds,
   playsRoundRobin,
+  ROUND_ROBIN_MAX_PLAYERS,
   teamDivisions,
   teamRankedOf,
   type Competition,
@@ -2338,6 +2339,12 @@ export function drawTournamentGroups(
         : `Se necesitan al menos ${String(MIN_GROUP_SIZE)} jugadores en individual.`,
     );
   }
+  if (roundRobin && players.length > ROUND_ROBIN_MAX_PLAYERS) {
+    throw new HttpError(
+      409,
+      `En «Todos contra todos» juegan hasta ${String(ROUND_ROBIN_MAX_PLAYERS)} jugadores y en esta categoría hay ${String(players.length)}: quita inscritos o usa otro formato.`,
+    );
+  }
   if (hasResults(tournament)) {
     throw new HttpError(409, 'Ya hay resultados cargados: no se puede volver a sortear.');
   }
@@ -2358,18 +2365,15 @@ export function drawTournamentGroups(
 }
 
 /**
- * The players (Equipos: teams) of a group set by hand: 3-6 (at least 3 and no maximum in
- * «Todos contra todos»), none repeated, all playing it.
+ * The players (Equipos: teams) of a group set by hand: 3-6 (3-20 in «Todos contra todos»),
+ * none repeated, all playing it.
  */
 function groupParticipants(tournament: CategoryScope, playerIds: string[]): Participant[] {
-  if (playsRoundRobin(tournament)) {
-    if (playerIds.length < MIN_GROUP_SIZE) {
-      throw new HttpError(400, `El grupo necesita al menos ${String(MIN_GROUP_SIZE)} jugadores.`);
-    }
-  } else if (playerIds.length < MIN_GROUP_SIZE || playerIds.length > MAX_GROUP_SIZE) {
+  const max = playsRoundRobin(tournament) ? ROUND_ROBIN_MAX_PLAYERS : MAX_GROUP_SIZE;
+  if (playerIds.length < MIN_GROUP_SIZE || playerIds.length > max) {
     throw new HttpError(
       400,
-      `Un grupo necesita entre ${String(MIN_GROUP_SIZE)} y ${String(MAX_GROUP_SIZE)} jugadores.`,
+      `Un grupo necesita entre ${String(MIN_GROUP_SIZE)} y ${String(max)} jugadores.`,
     );
   }
   if (new Set(playerIds).size !== playerIds.length) {
