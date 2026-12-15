@@ -24,6 +24,8 @@ export interface BoardRow {
   tournamentId: string;
   table: number;
   code: string;
+  /** Code of the table's referee link (the tablet at the table: scores only this table). */
+  refereeCode: string;
   /** Id of the table's YouTube video (its broadcast), or null. */
   youtube: string | null;
 }
@@ -183,7 +185,8 @@ export async function broadcastsOf(userId: string): Promise<BroadcastListing[]> 
 
 /* ---------- Scoreboards ---------- */
 
-const BOARD_COLUMNS = `id, torneo_id AS "tournamentId", mesa AS "table", codigo AS code, youtube`;
+const BOARD_COLUMNS = `id, torneo_id AS "tournamentId", mesa AS "table", codigo AS code,
+  codigo_arbitro AS "refereeCode", youtube`;
 const BOARD = `SELECT ${BOARD_COLUMNS} FROM marcadores`;
 
 export async function boardsOf(tournamentId: string): Promise<BoardRow[]> {
@@ -208,15 +211,25 @@ export async function boardByCode(code: string): Promise<BoardRow | null> {
   return rows.at(0) ?? null;
 }
 
+/** A table's scoreboard by its referee link; with `lock`, as in `boardAt`. */
+export async function boardByRefereeCode(code: string, lock = false): Promise<BoardRow | null> {
+  const rows = await sql().query<BoardRow>(
+    `${BOARD} WHERE codigo_arbitro = $1${lock ? ' FOR UPDATE' : ''}`,
+    [code],
+  );
+  return rows.at(0) ?? null;
+}
+
 export async function insertBoard(
   tournamentId: string,
   table: number,
   code: string,
+  refereeCode: string,
 ): Promise<BoardRow> {
   const rows = await sql().query<BoardRow>(
-    `INSERT INTO marcadores (torneo_id, mesa, codigo) VALUES ($1, $2, $3)
+    `INSERT INTO marcadores (torneo_id, mesa, codigo, codigo_arbitro) VALUES ($1, $2, $3, $4)
      RETURNING ${BOARD_COLUMNS}`,
-    [tournamentId, table, code],
+    [tournamentId, table, code, refereeCode],
   );
   const row = rows.at(0);
   if (!row) throw new Error('No se creó el marcador.');
@@ -225,6 +238,10 @@ export async function insertBoard(
 
 export async function setBoardCode(boardId: string, code: string): Promise<void> {
   await sql().query('UPDATE marcadores SET codigo = $2 WHERE id = $1', [boardId, code]);
+}
+
+export async function setBoardRefereeCode(boardId: string, code: string): Promise<void> {
+  await sql().query('UPDATE marcadores SET codigo_arbitro = $2 WHERE id = $1', [boardId, code]);
 }
 
 export async function setBoardYoutube(boardId: string, youtube: string | null): Promise<void> {
@@ -314,6 +331,19 @@ export async function insertMatch(boardId: string, match: NewLiveMatch): Promise
   );
 }
 
+/** The names shown on the scoreboard (only the broadcast's: the tournament keeps its own). */
+export async function setMatchNames(
+  matchId: string,
+  players: [string[], string[]],
+  delegations: [string, string] | null,
+): Promise<void> {
+  await sql().query(
+    `UPDATE marcador_partidos SET jugadores_a = $2, jugadores_b = $3, delegaciones = $4
+     WHERE id = $1`,
+    [matchId, players[0], players[1], delegations],
+  );
+}
+
 export async function deleteMatch(matchId: string): Promise<void> {
   await sql().query('DELETE FROM marcador_partidos WHERE id = $1', [matchId]);
 }
@@ -328,7 +358,7 @@ export async function setServe(matchId: string, serve: LiveServe | null): Promis
 interface EventDbRow {
   matchId: string;
   order: number;
-  type: 'punto' | 'ajuste' | 'tarjeta' | 'wo';
+  type: 'punto' | 'ajuste' | 'tarjeta' | 'wo' | 'siguiente_set';
   side: number | null;
   card: MatchCard | null;
   points: number[] | null;
@@ -341,6 +371,7 @@ function eventOf(row: EventDbRow): LiveEvent {
     return { type: 'adjust', points: [row.points?.[0] ?? 0, row.points?.[1] ?? 0] };
   if (row.type === 'tarjeta') return { type: 'card', side: who, card: row.card ?? 'A' };
   if (row.type === 'wo') return { type: 'walkover', side: who };
+  if (row.type === 'siguiente_set') return { type: 'nextSet', side: who };
   return { type: 'point', side: who };
 }
 
@@ -361,7 +392,13 @@ export async function eventsOf(matchIds: string[]): Promise<Map<string, StoredEv
   return byMatch;
 }
 
-const EVENT_TYPE = { point: 'punto', adjust: 'ajuste', card: 'tarjeta', walkover: 'wo' } as const;
+const EVENT_TYPE = {
+  point: 'punto',
+  adjust: 'ajuste',
+  card: 'tarjeta',
+  walkover: 'wo',
+  nextSet: 'siguiente_set',
+} as const;
 
 export async function insertEvent(matchId: string, event: LiveEvent): Promise<void> {
   await sql().query(

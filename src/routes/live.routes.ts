@@ -30,8 +30,9 @@ broadcastRouter.get(`${tournament}/torneo`, controller.tournamentForBroadcast);
 broadcastRouter.get(tournament, controller.getBroadcast);
 // The table's scoreboard (created, with its code, the first time).
 broadcastRouter.put(table, controller.openBoard);
-// A new public code (the old links stop working).
+// A new public code, or a new referee link (the old ones stop working).
 broadcastRouter.post(`${table}/codigo`, controller.renewCode);
+broadcastRouter.post(`${table}/codigo-arbitro`, controller.renewRefereeCode);
 // The table's YouTube broadcast (its link; null takes it away).
 broadcastRouter.put(`${table}/youtube`, controller.setYoutube);
 // The match on air: load the next one, or take it off (loaded by mistake).
@@ -40,7 +41,25 @@ broadcastRouter.delete(`${table}/partido`, controller.removeMatch);
 // Who serves first, then each point, correction, card or W.O.; and undoing the last one.
 broadcastRouter.put(`${table}/partido/saque`, controller.setServe);
 broadcastRouter.post(`${table}/partido/eventos`, controller.addEvent);
+broadcastRouter.post(`${table}/partido/siguiente-set`, controller.nextSet);
+broadcastRouter.put(`${table}/partido/nombres`, controller.renameMatch);
 broadcastRouter.delete(`${table}/partido/eventos/ultimo`, controller.undo);
+
+/**
+ * The table's referee, by its link (no login: the tablet or phone at the table). Only the match
+ * on air: the serve, points, corrections, cards, W.O., next set / end of the match, the names;
+ * and loading the next match of the table's queue (the tournament, read only, gives it). Not
+ * the links, the YouTube video, other tables, nor taking a match off.
+ */
+export const refereeRouter = Router();
+
+refereeRouter.get('/:code', controller.refereeBoard);
+refereeRouter.get('/:code/torneo', controller.tournamentForReferee);
+refereeRouter.post('/:code/partidos', controller.loadMatch);
+refereeRouter.put('/:code/partido/saque', controller.setServe);
+refereeRouter.post('/:code/partido/eventos', controller.addEvent);
+refereeRouter.post('/:code/partido/siguiente-set', controller.nextSet);
+refereeRouter.put('/:code/partido/nombres', controller.renameMatch);
 
 export const publicLiveRouter = Router();
 

@@ -19,8 +19,8 @@ const A_SERVES: LiveServe = { side: 0, server: 0, receiver: 0 };
 
 const points = (...sides: Side[]): LiveEvent[] => sides.map((side) => ({ type: 'point', side }));
 const times = (count: number, side: Side): Side[] => Array<Side>(count).fill(side);
-/** A set won 11-0 by `side`. */
-const set = (side: Side): LiveEvent[] => points(...times(11, side));
+/** A set won 11-0 by `side`, and the referee starts the next one. */
+const set = (side: Side): LiveEvent[] => [...points(...times(11, side)), { type: 'nextSet', side }];
 /** Who serves → who receives, as "A0>B1". */
 function serveText(rules: LiveMatchRules, events: LiveEvent[], serve = A_SERVES): string {
   const { server, receiver } = liveState(rules, serve, events);
@@ -44,14 +44,76 @@ describe('Marcador en vivo: sets y partido', () => {
     ]);
     assert.deepEqual(ahead.points, [11, 10]);
     assert.deepEqual(ahead.sets, []);
-    const won = liveState(SINGLES, A_SERVES, [
+    assert.equal(ahead.setOver, null);
+    const played: LiveEvent[] = [
       ...points(...times(10, 0)),
       ...points(...times(10, 1)),
       ...points(0, 0),
+    ];
+    // Won: it stays on the scoreboard as it ended, not counted yet.
+    const won = liveState(SINGLES, A_SERVES, played);
+    assert.equal(won.setOver, 0);
+    assert.deepEqual(won.points, [12, 10]);
+    assert.deepEqual(won.sets, []);
+    assert.deepEqual(won.setsWon, [0, 0]);
+    assert.equal(won.server, null);
+    // The referee starts the next set: it counts and the points go back to 0.
+    const next = liveState(SINGLES, A_SERVES, [...played, { type: 'nextSet', side: 0 }]);
+    assert.equal(next.setOver, null);
+    assert.deepEqual(next.sets, [[12, 10]]);
+    assert.deepEqual(next.setsWon, [1, 0]);
+    assert.deepEqual(next.points, [0, 0]);
+    assert.notEqual(next.server, null);
+  });
+
+  it('el set que gana el partido también espera: «Terminar partido» lo cierra', () => {
+    const played = [...set(0), ...set(0), ...points(...times(11, 0))];
+    const waiting = liveState(SINGLES, A_SERVES, played);
+    assert.equal(waiting.finished, false);
+    assert.equal(waiting.setOver, 0);
+    assert.deepEqual(waiting.points, [11, 0]);
+    const ended = liveState(SINGLES, A_SERVES, [...played, { type: 'nextSet', side: 0 }]);
+    assert.equal(ended.finished, true);
+    assert.equal(ended.winner, 0);
+    assert.equal(ended.setOver, null);
+    assert.deepEqual(ended.sets, [
+      [11, 0],
+      [11, 0],
+      [11, 0],
     ]);
-    assert.deepEqual(won.sets, [[12, 10]]);
-    assert.deepEqual(won.setsWon, [1, 0]);
-    assert.deepEqual(won.points, [0, 0]);
+  });
+
+  it('con el partido terminado, el − vuelve a abrir su último set', () => {
+    // The 4th set won 12-10, and the match ended.
+    const ended: LiveEvent[] = [
+      ...set(0),
+      ...set(1),
+      ...set(0),
+      ...points(...times(10, 1), ...times(12, 0)),
+      { type: 'nextSet', side: 0 },
+    ];
+    const over = liveState(SINGLES, A_SERVES, ended);
+    assert.equal(over.finished, true);
+    assert.deepEqual(over.sets.at(-1), [12, 10]);
+    // − to the winner: 11-10 is no longer a won set, the match goes on.
+    const reopened = liveState(SINGLES, A_SERVES, [...ended, { type: 'adjust', points: [11, 10] }]);
+    assert.equal(reopened.finished, false);
+    assert.equal(reopened.winner, null);
+    assert.deepEqual(reopened.setsWon, [2, 1]);
+    assert.deepEqual(reopened.sets.length, 3);
+    assert.deepEqual(reopened.points, [11, 10]);
+    assert.equal(reopened.setOver, null);
+    assert.notEqual(reopened.server, null);
+    assert.equal(
+      eventRefusal(SINGLES, A_SERVES, ended, { type: 'adjust', points: [11, 10] }),
+      null,
+    );
+    // Not a W.O.
+    const walkover: LiveEvent[] = [{ type: 'walkover', side: 1 }];
+    assert.match(
+      eventRefusal(SINGLES, A_SERVES, walkover, { type: 'adjust', points: [0, 0] }) ?? '',
+      /W\.O\./,
+    );
   });
 
   it('al mejor de 5 termina con 3 sets y ya no hay saque', () => {
@@ -74,13 +136,20 @@ describe('Marcador en vivo: sets y partido', () => {
     assert.equal(state.walkover, true);
   });
 
-  it('el ajuste corrige el set en juego y lo cierra si queda ganado', () => {
+  it('el ajuste corrige el set en juego, también el terminado que sigue en el marcador', () => {
     const adjusted = liveState(SINGLES, A_SERVES, [
       ...points(0, 0),
       { type: 'adjust', points: [7, 9] },
     ]);
     assert.deepEqual(adjusted.points, [7, 9]);
-    const closed = liveState(SINGLES, A_SERVES, [{ type: 'adjust', points: [11, 4] }]);
+    const won: LiveEvent[] = [{ type: 'adjust', points: [11, 4] }];
+    assert.equal(liveState(SINGLES, A_SERVES, won).setOver, 0);
+    // Corrected back to a set in play: it isn't won any more.
+    assert.equal(
+      liveState(SINGLES, A_SERVES, [...won, { type: 'adjust', points: [10, 4] }]).setOver,
+      null,
+    );
+    const closed = liveState(SINGLES, A_SERVES, [...won, { type: 'nextSet', side: 0 }]);
     assert.deepEqual(closed.sets, [[11, 4]]);
   });
 
@@ -173,6 +242,29 @@ describe('Marcador en vivo: qué se puede hacer', () => {
     assert.match(
       eventRefusal(SINGLES, A_SERVES, over, { type: 'point', side: 1 }) ?? '',
       /terminó/,
+    );
+  });
+
+  it('con el set terminado no se suman puntos hasta pulsar «Siguiente set»', () => {
+    const won = points(...times(11, 1));
+    assert.match(
+      eventRefusal(SINGLES, A_SERVES, won, { type: 'point', side: 0 }) ?? '',
+      /Siguiente set/,
+    );
+    assert.equal(eventRefusal(SINGLES, A_SERVES, won, { type: 'nextSet', side: 1 }), null);
+    assert.equal(
+      eventRefusal(SINGLES, A_SERVES, [...won, { type: 'nextSet', side: 1 }], {
+        type: 'point',
+        side: 0,
+      }),
+      null,
+    );
+  });
+
+  it('«Siguiente set» solo con el set terminado', () => {
+    assert.match(
+      eventRefusal(SINGLES, A_SERVES, points(0, 0), { type: 'nextSet', side: 0 }) ?? '',
+      /todavía no ha terminado/,
     );
   });
 

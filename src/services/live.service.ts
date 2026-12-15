@@ -1,8 +1,10 @@
 // Transmisión: the live scoreboards of the tables that are streamed. Only for the broadcast
 // (the overlay in OBS and the public page): they never change the tournament's results, which
-// are entered as always. The organizer (or a referee with the tournament's account) picks a
-// table, loads its matches one after another (from the tournament or written by hand) and
-// scores them point by point; the overlay and the public page follow by the table's code.
+// are entered as always. The broadcasters (or the organizer) pick a table, load its matches one
+// after another (from the tournament or written by hand) and score them point by point; or
+// hand the table's referee link to the tablet at the table, which only scores that table (and
+// loads the next match of its queue). The overlay and the public page follow by the table's
+// public code.
 
 import { randomBytes } from 'node:crypto';
 import { afterCommit } from '../db/context.ts';
@@ -61,6 +63,11 @@ export interface BoardView {
   table: number;
   /** Public code: the overlay's and the public page's URL. */
   code: string;
+  /**
+   * Code of the table's referee link (the tablet at the table): for its broadcasters and its
+   * referee; null on the public side.
+   */
+  refereeCode: string | null;
   /** Id of the table's YouTube video (its broadcast), or null. */
   youtube: string | null;
   tournament: string;
@@ -262,7 +269,15 @@ function matchView(
   };
 }
 
-async function boardView(board: repo.BoardRow, tournament: string): Promise<BoardView> {
+/**
+ * A table's scoreboard as shown. `staff` (its broadcasters, its referee): with the referee link;
+ * the public side (overlay, public page) doesn't get it.
+ */
+async function boardView(
+  board: repo.BoardRow,
+  tournament: string,
+  staff: boolean,
+): Promise<BoardView> {
   const matches = await repo.matchesOf(board.id);
   const current = matches.at(-1) ?? null;
   // Events of the match on air and of the earlier matches of its encounter (its score).
@@ -279,6 +294,7 @@ async function boardView(board: repo.BoardRow, tournament: string): Promise<Boar
   return {
     table: board.table,
     code: board.code,
+    refereeCode: staff ? board.refereeCode : null,
     youtube: board.youtube,
     tournament,
     current: current
@@ -300,38 +316,70 @@ export async function getBroadcast(slug: string, user: User): Promise<BroadcastV
     tournament: tournament.name,
     role: tournament.ownerId === user.id ? 'organizer' : 'broadcaster',
     tables: tournament.tables,
-    boards: await Promise.all(boards.map((board) => boardView(board, tournament.name))),
+    boards: await Promise.all(boards.map((board) => boardView(board, tournament.name, true))),
   };
 }
 
-/** A table's scoreboard, created (with its code) the first time; locked to change it. */
+/** A table's scoreboard, created (with its codes) the first time; locked to change it. */
 async function boardFor(tournament: repo.LiveTournament, table: number): Promise<repo.BoardRow> {
   checkTable(tournament, table);
   return (
     (await repo.boardAt(tournament.id, table, true)) ??
-    (await repo.insertBoard(tournament.id, table, newCode()))
+    (await repo.insertBoard(tournament.id, table, newCode(), newCode()))
   );
+}
+
+/**
+ * The scoreboard a change is made on (locked), its tournament, and who makes it: one of the
+ * tournament's broadcasters (or its organizer), or the table's referee by its link (who only
+ * scores the match on air and loads the next one of the queue).
+ */
+export interface Target {
+  tournament: repo.LiveTournament;
+  board: repo.BoardRow;
+  referee: boolean;
+}
+
+/** A table of the tournament, for one of its broadcasters (or its organizer). */
+export async function broadcastTarget(slug: string, user: User, table: number): Promise<Target> {
+  const tournament = await broadcastTournament(slug, user);
+  return { tournament, board: await boardFor(tournament, table), referee: false };
+}
+
+const REFEREE_GONE =
+  'Este enlace de árbitro no existe o ya no está activo: pide el nuevo a quien lleva la transmisión.';
+
+/** The table of a referee link (no login: the link is the key). */
+export async function refereeTarget(code: string): Promise<Target> {
+  const board = await repo.boardByRefereeCode(code, true);
+  const tournament = board && (await repo.liveTournamentById(board.tournamentId));
+  if (!board || !tournament) throw new HttpError(404, REFEREE_GONE);
+  return { tournament, board, referee: true };
+}
+
+/** What only the broadcast's team does (links, the YouTube video, taking a match off). */
+function staffOnly(target: Target): void {
+  if (target.referee) {
+    throw new HttpError(403, 'Eso lo hace quien lleva la transmisión, no el árbitro de la mesa.');
+  }
 }
 
 /** Runs a change on a table's scoreboard and answers it as it is afterwards. */
 async function change(
-  slug: string,
-  user: User,
-  table: number,
+  target: Target,
   work: (board: repo.BoardRow, tournament: repo.LiveTournament) => Promise<void>,
 ): Promise<BoardView> {
-  const tournament = await broadcastTournament(slug, user);
-  const board = await boardFor(tournament, table);
+  const { board, tournament } = target;
   await work(board, tournament);
   afterCommit(() => {
     boardChanged(board.code);
   });
-  return boardView(board, tournament.name);
+  return boardView(board, tournament.name, true);
 }
 
 /** The table's scoreboard (created if it had none). */
-export function openBoard(slug: string, user: User, table: number): Promise<BoardView> {
-  return change(slug, user, table, () => Promise.resolve());
+export function openBoard(target: Target): Promise<BoardView> {
+  return change(target, () => Promise.resolve());
 }
 
 function name(value: string, field: string): string {
@@ -350,14 +398,15 @@ function label(value: string, field: string, max = NAME_MAX): string {
   return text;
 }
 
-/** Loads a match on the table: it goes on air (the one before stays, for the encounter's score). */
-export function loadMatch(
-  slug: string,
-  user: User,
-  table: number,
-  input: LiveMatchInput,
-): Promise<BoardView> {
-  return change(slug, user, table, async (board, tournament) => {
+/**
+ * Loads a match on the table: it goes on air (the one before stays, for the encounter's score).
+ * The referee only loads the tournament's matches (the next one of the table's queue).
+ */
+export function loadMatch(target: Target, input: LiveMatchInput): Promise<BoardView> {
+  return change(target, async (board, tournament) => {
+    if (target.referee && input.reference === null) {
+      throw new HttpError(403, 'El árbitro solo carga el siguiente partido de la cola de su mesa.');
+    }
     const [a, b] = input.players;
     if (a.length < 1 || a.length > 2 || a.length !== b.length) {
       throw new HttpError(400, 'Cada lado lleva 1 jugador (o 2 en dobles), los dos lados igual.');
@@ -411,37 +460,62 @@ async function currentMatch(board: repo.BoardRow): Promise<repo.LiveMatchRow> {
 }
 
 /** Takes the match on air off the table (loaded by mistake): the one before goes back on air. */
-export function removeMatch(slug: string, user: User, table: number): Promise<BoardView> {
-  return change(slug, user, table, async (board) => {
+export function removeMatch(target: Target): Promise<BoardView> {
+  staffOnly(target);
+  return change(target, async (board) => {
     await repo.deleteMatch((await currentMatch(board)).id);
   });
 }
 
-/** Who serves first (and, in doubles, who receives first): before the first point. */
-export function setServe(
-  slug: string,
-  user: User,
-  table: number,
-  serve: LiveServe,
+/**
+ * Fixes the names of the match on air (and its delegations), only on the scoreboard: the
+ * tournament's players stay as they are. Each side keeps its number of players.
+ */
+export function renameMatch(
+  target: Target,
+  input: { players: [string[], string[]]; delegations: [string, string] | null },
 ): Promise<BoardView> {
-  return change(slug, user, table, async (board) => {
+  return change(target, async (board) => {
+    const match = await currentMatch(board);
+    const size = match.players[0].length;
+    if (input.players.some((players) => players.length !== size)) {
+      throw new HttpError(
+        400,
+        size === 2 ? 'Cada lado lleva sus 2 jugadores.' : 'Cada lado lleva 1 jugador.',
+      );
+    }
+    const [a, b] = input.players;
+    await repo.setMatchNames(
+      match.id,
+      [
+        a.map((player) => name(player, 'el nombre de un jugador')),
+        b.map((player) => name(player, 'el nombre de un jugador')),
+      ],
+      input.delegations
+        ? [
+            label(input.delegations[0], 'La delegación', DELEGATION_MAX),
+            label(input.delegations[1], 'La delegación', DELEGATION_MAX),
+          ]
+        : null,
+    );
+  });
+}
+
+/** Who serves first (and, in doubles, who receives first): before the first point. */
+export function setServe(target: Target, serve: LiveServe): Promise<BoardView> {
+  return change(target, async (board) => {
     const match = await currentMatch(board);
     const events = (await repo.eventsOf([match.id])).get(match.id) ?? [];
     if (events.some(({ event }) => event.type !== 'card')) {
-      throw new HttpError(409, 'El partido ya empezó: deshaz sus puntos para cambiar el saque.');
+      throw new HttpError(409, 'El partido ya empezó: el saque ya no se puede cambiar.');
     }
     await repo.setServe(match.id, serve);
   });
 }
 
 /** A point, a correction of the set's score, a card or a W.O. on the match on air. */
-export function addEvent(
-  slug: string,
-  user: User,
-  table: number,
-  event: LiveEvent,
-): Promise<BoardView> {
-  return change(slug, user, table, async (board) => {
+export function addEvent(target: Target, event: LiveEvent): Promise<BoardView> {
+  return change(target, async (board) => {
     const match = await currentMatch(board);
     const events = (await repo.eventsOf([match.id])).get(match.id) ?? [];
     const refusal = eventRefusal(
@@ -455,9 +529,31 @@ export function addEvent(
   });
 }
 
+/**
+ * The next set starts (or the match ends): the finished set, still on the scoreboard as it
+ * ended, counts for its winner and the points go back to 0. A 409 while the set is played.
+ */
+export function nextSet(target: Target): Promise<BoardView> {
+  return change(target, async (board) => {
+    const match = await currentMatch(board);
+    const events = (await repo.eventsOf([match.id])).get(match.id) ?? [];
+    // Its side is who won the set left on the scoreboard (any side if there is none: refused).
+    const event: LiveEvent = { type: 'nextSet', side: stateOf(match, events).setOver ?? 0 };
+    const refusal = eventRefusal(
+      rulesOf(match),
+      match.serve,
+      events.map((stored) => stored.event),
+      event,
+    );
+    if (refusal) throw new HttpError(409, refusal);
+    await repo.insertEvent(match.id, event);
+  });
+}
+
 /** Undoes the last thing on the match on air: its last event, or else the serve picked. */
-export function undo(slug: string, user: User, table: number): Promise<BoardView> {
-  return change(slug, user, table, async (board) => {
+export function undo(target: Target): Promise<BoardView> {
+  staffOnly(target);
+  return change(target, async (board) => {
     const match = await currentMatch(board);
     if (await repo.deleteLastEvent(match.id)) return;
     if (match.serve === null) throw new HttpError(409, 'No hay nada que deshacer.');
@@ -469,8 +565,9 @@ export function undo(slug: string, user: User, table: number): Promise<BoardView
  * A new public code for the table: the old overlay and public links stop working (if one was
  * shared by mistake).
  */
-export function renewCode(slug: string, user: User, table: number): Promise<BoardView> {
-  return change(slug, user, table, async (board) => {
+export function renewCode(target: Target): Promise<BoardView> {
+  staffOnly(target);
+  return change(target, async (board) => {
     const old = board.code;
     board.code = newCode();
     await repo.setBoardCode(board.id, board.code);
@@ -480,17 +577,22 @@ export function renewCode(slug: string, user: User, table: number): Promise<Boar
   });
 }
 
+/** A new referee link for the table: the old one stops working (a tablet lost, a new referee). */
+export function renewRefereeCode(target: Target): Promise<BoardView> {
+  staffOnly(target);
+  return change(target, async (board) => {
+    board.refereeCode = newCode();
+    await repo.setBoardRefereeCode(board.id, board.refereeCode);
+  });
+}
+
 /**
  * The table's YouTube broadcast, from its link (watch?v=…, youtu.be/…, /live/…); null or empty
  * takes it away.
  */
-export function setYoutube(
-  slug: string,
-  user: User,
-  table: number,
-  link: string | null,
-): Promise<BoardView> {
-  return change(slug, user, table, async (board) => {
+export function setYoutube(target: Target, link: string | null): Promise<BoardView> {
+  staffOnly(target);
+  return change(target, async (board) => {
     let id: string | null = null;
     if (link !== null && link.trim() !== '') {
       id = youtubeVideoId(link);
@@ -511,5 +613,26 @@ export async function publicBoard(code: string): Promise<BoardView | null> {
   const board = await repo.boardByCode(code);
   if (!board) return null;
   const tournament = await repo.liveTournamentById(board.tournamentId);
-  return boardView(board, tournament?.name ?? '');
+  return boardView(board, tournament?.name ?? '', false);
+}
+
+/* ---------- The table's referee (by its link, no login) ---------- */
+
+/** The referee's table: its scoreboard (a 404 once the link is renewed). */
+export async function refereeBoard(code: string): Promise<BoardView> {
+  const board = await repo.boardByRefereeCode(code);
+  const tournament = board && (await repo.liveTournamentById(board.tournamentId));
+  if (!board || !tournament) throw new HttpError(404, REFEREE_GONE);
+  return boardView(board, tournament.name, true);
+}
+
+/** The tournament, read only, for the referee's queue (the next match of the table). */
+export async function tournamentForReferee(code: string): Promise<TournamentView> {
+  const board = await repo.boardByRefereeCode(code);
+  const tournament = board && (await repo.liveTournamentById(board.tournamentId));
+  if (!tournament) throw new HttpError(404, REFEREE_GONE);
+  await preloadTournament(tournament.slug, false);
+  const found = findTournament(tournament.slug);
+  if (!found) throw new HttpError(404, REFEREE_GONE);
+  return tournamentView(found);
 }

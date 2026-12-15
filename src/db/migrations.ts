@@ -931,6 +931,27 @@ ALTER TABLE marcador_partidos ADD COLUMN delegaciones text[]
          AND char_length(delegaciones[2]) <= 40);
 `;
 
+/**
+ * A won set stays on the scoreboard as it ended until the referee starts the next one: that
+ * event (its side: who won the set) counts it.
+ */
+const LIVE_NEXT_SET = `
+ALTER TYPE tipo_evento_vivo ADD VALUE IF NOT EXISTS 'siguiente_set';
+`;
+
+/**
+ * Each table's referee link: whoever opens it (the tablet or phone at the table, no login)
+ * scores that table's match and nothing else. The tables already open get one.
+ */
+const REFEREE_LINKS = `
+ALTER TABLE marcadores ADD COLUMN codigo_arbitro text;
+UPDATE marcadores SET codigo_arbitro = replace(gen_random_uuid()::text, '-', '');
+ALTER TABLE marcadores
+  ALTER COLUMN codigo_arbitro SET NOT NULL,
+  ADD CONSTRAINT marcadores_codigo_arbitro_key UNIQUE (codigo_arbitro),
+  ADD CONSTRAINT marcadores_codigo_arbitro_check CHECK (codigo_arbitro ~ '^[A-Za-z0-9_-]{16,64}$');
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -955,6 +976,8 @@ export const MIGRATIONS: Migration[] = [
   { version: 17, name: 'marcadores en vivo de la transmisión', sql: LIVE_SCOREBOARDS },
   { version: 18, name: 'video de YouTube de cada mesa', sql: TABLE_STREAMS },
   { version: 19, name: 'delegación de cada lado en el marcador', sql: LIVE_DELEGATIONS },
+  { version: 20, name: 'siguiente set en el marcador', sql: LIVE_NEXT_SET },
+  { version: 21, name: 'enlace de árbitro de cada mesa', sql: REFEREE_LINKS },
 ];
 
 /** What the migrations need from the database. */

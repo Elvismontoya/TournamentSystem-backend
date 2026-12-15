@@ -6,6 +6,11 @@
 // the score of the set being played, who serves and who receives. Undoing is taking the last
 // event away.
 //
+// A won set stays on the scoreboard as it ended (11-9) until the referee starts the next one:
+// then it counts for its winner and the points go back to 0. The set that wins the match waits
+// the same way, for the referee to end the match. A correction of an ended match (not a W.O.)
+// plays its last set again.
+//
 // Serving: the referee picks who serves first (and, in doubles, who receives first). The serve
 // changes every 2 points, and every point from 10-10. Each set starts with the side that
 // received first in the one before. In doubles the server's partner and the receiver's partner
@@ -47,7 +52,12 @@ export type LiveEvent =
   /** A, AR1, AR2 or TO (time-out: one per side and match). */
   | { type: 'card'; side: Side; card: MatchCard }
   /** The match isn't played: `side` wins it. */
-  | { type: 'walkover'; side: Side };
+  | { type: 'walkover'; side: Side }
+  /**
+   * The referee starts the next set (or ends the match): the finished one (won by `side`),
+   * which stayed on the scoreboard as it ended, is counted and the points go back to 0.
+   */
+  | { type: 'nextSet'; side: Side };
 
 /** One player of a match: their side and which of the two (doubles; always 0 in singles). */
 export interface LivePlayer {
@@ -62,6 +72,11 @@ export interface LiveState {
   points: [number, number];
   /** Sets won by each side. */
   setsWon: [number, number];
+  /**
+   * The set being played is won by this side: its score stays on the scoreboard until the
+   * referee starts the next set (then it counts). Null while it is played.
+   */
+  setOver: Side | null;
   /** Who serves the next point and who receives it (null before the serve is picked or after the end). */
   server: LivePlayer | null;
   receiver: LivePlayer | null;
@@ -146,17 +161,35 @@ export function liveState(
   const cards: [MatchCard[], MatchCard[]] = [[], []];
   let winner: Side | null = null;
   let walkover = false;
+  // Changed by checkSet and closeSet: typed so that it isn't narrowed to null in the loop.
+  let setOver = null as Side | null;
   // Deciding set (doubles): the turn during which a side reached 5 points.
   let swapTurn: number | null = null;
 
-  const closeSetIfWon = () => {
-    const won = setWinner(points, rules);
-    if (won === null) return;
+  /** The won set counts: its score goes to the list and the next one starts at 0-0. */
+  const closeSet = (won: Side) => {
     sets.push(points);
     setsWon[won] += 1;
     points = [0, 0];
     swapTurn = null;
+    setOver = null;
     if (setsWon[won] >= toWin) winner = won;
+  };
+  /**
+   * A won set waits on the scoreboard as it ended: for the next one to start or, if it wins the
+   * match, for the referee to end the match.
+   */
+  const checkSet = () => {
+    setOver = setWinner(points, rules);
+  };
+  /** The ended match is played again: its last set back on the scoreboard as it ended. */
+  const reopen = () => {
+    const last = sets.pop();
+    if (last && winner !== null) {
+      setsWon[winner] -= 1;
+      points = last;
+    }
+    winner = null;
   };
   const deciding = () => sets.length === rules.bestOf - 1;
   const markSwap = (turn: number) => {
@@ -170,25 +203,35 @@ export function liveState(
       cards[event.side].push(event.card);
       continue;
     }
-    if (winner !== null) continue;
+    if (winner !== null) {
+      // Only a correction changes an ended match (not a W.O.): its last set is played again.
+      if (event.type !== 'adjust' || walkover) continue;
+      reopen();
+    }
     if (event.type === 'walkover') {
       winner = event.side;
       walkover = true;
+      setOver = null;
+    } else if (event.type === 'nextSet') {
+      if (setOver !== null) closeSet(setOver);
     } else if (event.type === 'point') {
+      // Not while a finished set waits for the next one (refused anyway).
+      if (setOver !== null) continue;
       points = event.side === 0 ? [points[0] + 1, points[1]] : [points[0], points[1] + 1];
       // The order changes for the next point: the turn it is played in.
       markSwap(serveTurn(points, rules.gamePoints));
-      closeSetIfWon();
+      checkSet();
     } else {
+      // A correction, also of a finished set still on the scoreboard.
       points = [event.points[0], event.points[1]];
       markSwap(serveTurn(points, rules.gamePoints));
-      closeSetIfWon();
+      checkSet();
     }
   }
 
   const finished = winner !== null;
   const now =
-    serve && !finished
+    serve && !finished && setOver === null
       ? serveAt(
           setStart(serve, sets.length),
           serveTurn(points, rules.gamePoints),
@@ -200,6 +243,7 @@ export function liveState(
     sets,
     points,
     setsWon,
+    setOver,
     server: now?.server ?? null,
     receiver: now?.receiver ?? null,
     finished,
@@ -224,9 +268,19 @@ export function eventRefusal(
     }
     return null;
   }
-  if (state.finished) return 'El partido ya terminó: deshaz el último cambio para corregirlo.';
+  if (state.finished && (event.type !== 'adjust' || state.walkover)) {
+    return state.walkover
+      ? 'El partido terminó por W.O.: quítalo y vuelve a cargarlo para corregirlo.'
+      : 'El partido ya terminó: corrige sus puntos con − para volver a jugarlo.';
+  }
   if (event.type === 'walkover') return null;
   if (!state.started) return 'Primero elige quién saca.';
+  if (event.type === 'nextSet') {
+    return state.setOver === null ? 'El set todavía no ha terminado.' : null;
+  }
+  if (event.type === 'point' && state.setOver !== null) {
+    return 'El set terminó: pulsa «Siguiente set» cuando empiece el próximo.';
+  }
   if (event.type === 'adjust') {
     const [a, b] = event.points;
     if (![a, b].every((value) => Number.isInteger(value) && value >= 0 && value <= 99)) {

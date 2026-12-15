@@ -24,6 +24,19 @@ import {
 const slug = (request: Parameters<RequestHandler>[0]) => textParam(request, 'tournamentId');
 const table = (request: Parameters<RequestHandler>[0]) => intParam(request, 'table');
 
+/**
+ * The scoreboard a request changes: by the table's referee link (/api/arbitro/:code, no login),
+ * or a table of the tournament for one of its broadcasters (/api/transmision, with a session).
+ */
+function target(
+  request: Parameters<RequestHandler>[0],
+  response: Parameters<RequestHandler>[1],
+): Promise<service.Target> {
+  const code = request.params.code;
+  if (typeof code === 'string') return service.refereeTarget(code);
+  return service.broadcastTarget(slug(request), currentUser(response), table(request));
+}
+
 /* ---------- Who runs the broadcast ---------- */
 
 export const myBroadcasts: RequestHandler = async (_request, response) => {
@@ -69,7 +82,7 @@ export const getBroadcast: RequestHandler = async (request, response) => {
 };
 
 export const openBoard: RequestHandler = async (request, response) => {
-  response.json(await service.openBoard(slug(request), currentUser(response), table(request)));
+  response.json(await service.openBoard(await target(request, response)));
 };
 
 function players(value: unknown): [string[], string[]] {
@@ -104,7 +117,7 @@ export const loadMatch: RequestHandler = async (request, response) => {
     throw new HttpError(400, '«stage» debe ser "grupos" o "llaves".');
   }
   response.json(
-    await service.loadMatch(slug(request), currentUser(response), table(request), {
+    await service.loadMatch(await target(request, response), {
       reference: strOrNull(data.reference, 'reference'),
       competition: strOrNull(data.competition, 'competition') ?? '',
       phase: strOrNull(data.phase, 'phase') ?? '',
@@ -118,8 +131,18 @@ export const loadMatch: RequestHandler = async (request, response) => {
   );
 };
 
+export const renameMatch: RequestHandler = async (request, response) => {
+  const data = body(request);
+  response.json(
+    await service.renameMatch(await target(request, response), {
+      players: players(data.players),
+      delegations: pairOrNull(data.delegations, 'delegations'),
+    }),
+  );
+};
+
 export const removeMatch: RequestHandler = async (request, response) => {
-  response.json(await service.removeMatch(slug(request), currentUser(response), table(request)));
+  response.json(await service.removeMatch(await target(request, response)));
 };
 
 export const setServe: RequestHandler = async (request, response) => {
@@ -129,9 +152,7 @@ export const setServe: RequestHandler = async (request, response) => {
     server: data.server === undefined ? 0 : side(data.server, 'server'),
     receiver: data.receiver === undefined ? 0 : side(data.receiver, 'receiver'),
   };
-  response.json(
-    await service.setServe(slug(request), currentUser(response), table(request), serve),
-  );
+  response.json(await service.setServe(await target(request, response), serve));
 };
 
 function card(value: unknown): MatchCard {
@@ -156,33 +177,37 @@ function event(data: Record<string, unknown>): LiveEvent {
 }
 
 export const addEvent: RequestHandler = async (request, response) => {
-  response.json(
-    await service.addEvent(
-      slug(request),
-      currentUser(response),
-      table(request),
-      event(body(request)),
-    ),
-  );
+  response.json(await service.addEvent(await target(request, response), event(body(request))));
+};
+
+export const nextSet: RequestHandler = async (request, response) => {
+  response.json(await service.nextSet(await target(request, response)));
 };
 
 export const undo: RequestHandler = async (request, response) => {
-  response.json(await service.undo(slug(request), currentUser(response), table(request)));
+  response.json(await service.undo(await target(request, response)));
 };
 
 export const renewCode: RequestHandler = async (request, response) => {
-  response.json(await service.renewCode(slug(request), currentUser(response), table(request)));
+  response.json(await service.renewCode(await target(request, response)));
 };
 
 export const setYoutube: RequestHandler = async (request, response) => {
   response.json(
-    await service.setYoutube(
-      slug(request),
-      currentUser(response),
-      table(request),
-      strOrNull(body(request).url, 'url'),
-    ),
+    await service.setYoutube(await target(request, response), strOrNull(body(request).url, 'url')),
   );
+};
+
+export const renewRefereeCode: RequestHandler = async (request, response) => {
+  response.json(await service.renewRefereeCode(await target(request, response)));
+};
+
+export const refereeBoard: RequestHandler = async (request, response) => {
+  response.json(await service.refereeBoard(textParam(request, 'code')));
+};
+
+export const tournamentForReferee: RequestHandler = async (request, response) => {
+  response.json(await service.tournamentForReferee(textParam(request, 'code')));
 };
 
 export const publicBoard: RequestHandler = async (request, response) => {
