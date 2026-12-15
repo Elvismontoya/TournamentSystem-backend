@@ -1,0 +1,460 @@
+// Transmisión through the API: a table's scoreboard, its matches one after another (from the
+// tournament or by hand), serve, points, cards, undo, the encounter's score, the public code
+// and its stream of changes. Never the tournament's results. Run with: npm test
+
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { startTestApp, testDatabase } from './testApp.ts';
+
+const OWNER = { name: 'Ana', email: 'ana@club.test', password: 'clave-de-ana' };
+const OTHER = { name: 'Beto', email: 'beto@club.test', password: 'clave-de-beto' };
+
+let api = '';
+let auth = '';
+let otherAuth = '';
+let slug = '';
+let close: () => Promise<void> = () => Promise.resolve();
+
+async function login(account: typeof OWNER): Promise<string> {
+  const response = await fetch(`${api}/sesion`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(account),
+  });
+  return `Bearer ${((await response.json()) as { token: string }).token}`;
+}
+
+async function call(method: string, path: string, data?: unknown, as = auth) {
+  const response = await fetch(`${api}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: as },
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  });
+  return { status: response.status, data: (await response.json()) as Record<string, unknown> };
+}
+
+interface Board {
+  table: number;
+  code: string;
+  tournament: string;
+  loaded: string[];
+  current: {
+    order: number;
+    players: [string[], string[]];
+    teams: [string, string] | null;
+    encounterScore: [number, number] | null;
+    rules: { bestOf: number; doubles: boolean };
+    state: {
+      points: [number, number];
+      setsWon: [number, number];
+      sets: [number, number][];
+      finished: boolean;
+      winner: 0 | 1 | null;
+      cards: [string[], string[]];
+      server: { side: number; player: number } | null;
+    };
+    timeouts: [string | null, string | null];
+    canUndo: boolean;
+  } | null;
+}
+
+const board = (data: Record<string, unknown>) => data as unknown as Board;
+const mesa = (table: number) => `/transmision/${slug}/mesas/${String(table)}`;
+
+before(async () => {
+  process.env.ACCOUNTS = JSON.stringify([OWNER, OTHER]);
+  const database = await testDatabase();
+  const app = await startTestApp(database);
+  api = app.api;
+  close = async () => {
+    await app.stop();
+    await database.close();
+  };
+  auth = await login(OWNER);
+  otherAuth = await login(OTHER);
+  const created = await call('POST', '/torneos', {
+    name: 'Abierto en vivo',
+    sport: 'Tenis de mesa',
+    format: 'Grupos + eliminación',
+    modalities: ['Individual'],
+    categories: ['U15'],
+    divisions: ['Masculino'],
+    startDate: '2026-12-20',
+    endDate: null,
+    location: '',
+    tables: 4,
+    defaultGroupSize: 3,
+    qualifiersPerGroup: 1,
+    seeded: false,
+    scoring: 'points',
+    setsPerMatch: 3,
+    gamePoints: 11,
+    winMargin: 2,
+    knockoutSetsPerMatch: 5,
+    thirdPlaceMatch: true,
+    pointsWin: 2,
+    pointsLoss: 1,
+    pointsWalkover: 0,
+  });
+  assert.equal(created.status, 201);
+  slug = String(created.data.id);
+});
+after(async () => {
+  await close();
+});
+
+describe('Transmisión: marcador de una mesa', () => {
+  it('solo el organizador del torneo, y solo sus mesas', async () => {
+    assert.equal((await call('GET', `/transmision/${slug}`, undefined, '')).status, 401);
+    assert.equal((await call('GET', `/transmision/${slug}`, undefined, otherAuth)).status, 404);
+    assert.equal((await call('PUT', mesa(5))).status, 400);
+    const empty = await call('GET', `/transmision/${slug}`);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.data.boards, []);
+    assert.equal(empty.data.tables, 4);
+  });
+
+  it('abre la mesa con su código público, sin partido', async () => {
+    const opened = await call('PUT', mesa(1));
+    assert.equal(opened.status, 200);
+    const view = board(opened.data);
+    assert.equal(view.table, 1);
+    assert.match(view.code, /^[A-Za-z0-9_-]{16}$/);
+    assert.equal(view.current, null);
+    // Opening it again keeps the same code.
+    assert.equal(board((await call('PUT', mesa(1))).data).code, view.code);
+    // Nothing to score yet.
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'point', side: 0 })).status,
+      409,
+    );
+  });
+
+  it('carga un partido con los sets de la fase y lo lleva punto a punto', async () => {
+    const loaded = await call('POST', `${mesa(1)}/partidos`, {
+      reference: 'U15 · Masculino|g0|m0',
+      competition: 'U15 · Masculino',
+      phase: 'Grupo 1',
+      players: [['Juan Pérez'], ['Luis Gómez']],
+      stage: 'llaves',
+    });
+    assert.equal(loaded.status, 200);
+    let view = board(loaded.data);
+    assert.equal(view.current?.rules.bestOf, 5);
+    assert.deepEqual(view.loaded, ['U15 · Masculino|g0|m0']);
+    // Points only once the serve is picked.
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'point', side: 0 })).status,
+      409,
+    );
+    view = board((await call('PUT', `${mesa(1)}/partido/saque`, { side: 1 })).data);
+    assert.deepEqual(view.current?.state.server, { side: 1, player: 0 });
+    for (const side of [0, 0, 1]) {
+      view = board(
+        (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'point', side })).data,
+      );
+    }
+    assert.deepEqual(view.current?.state.points, [2, 1]);
+    // The serve can't change once points are played.
+    assert.equal((await call('PUT', `${mesa(1)}/partido/saque`, { side: 0 })).status, 409);
+    // Undo takes the last point away.
+    view = board((await call('DELETE', `${mesa(1)}/partido/eventos/ultimo`)).data);
+    assert.deepEqual(view.current?.state.points, [2, 0]);
+  });
+
+  it('tarjetas y un solo tiempo muerto por lado', async () => {
+    let view = board(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 1, card: 'A' })).data,
+    );
+    assert.deepEqual(view.current?.state.cards, [[], ['A']]);
+    view = board(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 0, card: 'TO' }))
+        .data,
+    );
+    assert.ok(view.current?.timeouts[0]);
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 0, card: 'TO' }))
+        .status,
+      409,
+    );
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 0, card: 'X' }))
+        .status,
+      400,
+    );
+  });
+
+  it('el ajuste corrige el set y el W.O. termina el partido', async () => {
+    let view = board(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'adjust', points: [9, 7] })).data,
+    );
+    assert.deepEqual(view.current?.state.points, [9, 7]);
+    view = board(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'walkover', side: 1 })).data,
+    );
+    assert.equal(view.current?.state.finished, true);
+    assert.equal(view.current.state.winner, 1);
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'point', side: 0 })).status,
+      409,
+    );
+  });
+
+  it('nunca toca los resultados del torneo', async () => {
+    const tournament = await call('GET', `/torneos/${slug}`);
+    assert.equal(tournament.status, 200);
+    const categories = tournament.data.categories as { groupStage: unknown }[];
+    assert.ok(categories.every((category) => category.groupStage === null));
+  });
+
+  it('a mano y en dobles; quitar el partido vuelve al anterior', async () => {
+    const view = board(
+      (
+        await call('POST', `${mesa(1)}/partidos`, {
+          reference: null,
+          competition: 'Exhibición',
+          phase: '',
+          players: [
+            ['Ana', 'Eva'],
+            ['Rosa', 'Sol'],
+          ],
+          bestOf: 3,
+        })
+      ).data,
+    );
+    assert.equal(view.current?.order, 2);
+    assert.equal(view.current.rules.doubles, true);
+    assert.equal(view.current.rules.bestOf, 3);
+    const back = board((await call('DELETE', `${mesa(1)}/partido`)).data);
+    assert.equal(back.current?.order, 1);
+    // Sides must match: 1 v 2 is refused.
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partidos`, { players: [['Ana'], ['Rosa', 'Sol']] })).status,
+      400,
+    );
+  });
+
+  it('equipos: el global del encuentro cuenta los partidos terminados en la mesa', async () => {
+    const game = (players: [string[], string[]]) =>
+      call('POST', `${mesa(2)}/partidos`, {
+        reference: null,
+        competition: 'Equipos · U15',
+        phase: 'Final',
+        players,
+        encounter: 'U15|final',
+        teams: ['Club Norte', 'Club Sur'],
+        bestOf: 1,
+      });
+    let view = board((await game([['A1'], ['X1']])).data);
+    assert.deepEqual(view.current?.encounterScore, [0, 0]);
+    await call('PUT', `${mesa(2)}/partido/saque`, { side: 0 });
+    view = board(
+      (await call('POST', `${mesa(2)}/partido/eventos`, { type: 'adjust', points: [11, 5] })).data,
+    );
+    assert.deepEqual(view.current?.encounterScore, [1, 0]);
+    view = board((await game([['A2'], ['X2']])).data);
+    assert.deepEqual(view.current?.encounterScore, [1, 0]);
+    view = board(
+      (await call('POST', `${mesa(2)}/partido/eventos`, { type: 'walkover', side: 1 })).data,
+    );
+    assert.deepEqual(view.current?.encounterScore, [1, 1]);
+    // A team match needs both teams.
+    assert.equal(
+      (await call('POST', `${mesa(2)}/partidos`, { players: [['A'], ['B']], encounter: 'x' }))
+        .status,
+      400,
+    );
+  });
+});
+
+describe('Transmisión: encargados (enlace del organizador)', () => {
+  interface Access {
+    code: string | null;
+    broadcasters: { id: string; name: string; email: string }[];
+  }
+
+  it('el organizador crea el enlace; quien lo abre con su cuenta entra a la transmisión', async () => {
+    // Only the organizer sees and handles the link.
+    assert.equal(
+      (await call('GET', `/transmision/${slug}/acceso`, undefined, otherAuth)).status,
+      404,
+    );
+    const none = (await call('GET', `/transmision/${slug}/acceso`)).data as unknown as Access;
+    assert.equal(none.code, null);
+    const link = (await call('POST', `/transmision/${slug}/acceso/enlace`))
+      .data as unknown as Access;
+    assert.match(link.code ?? '', /^[A-Za-z0-9_-]{16}$/);
+
+    assert.equal(
+      (await call('POST', '/transmision/unirse', { code: 'no-existe-este-enlace' }, otherAuth))
+        .status,
+      404,
+    );
+    assert.equal((await call('POST', '/transmision/unirse', { code: link.code }, '')).status, 401);
+    const joined = await call('POST', '/transmision/unirse', { code: link.code }, otherAuth);
+    assert.equal(joined.status, 200);
+    assert.deepEqual(joined.data, { slug, name: 'Abierto en vivo' });
+
+    const mine = (await call('GET', '/transmision', undefined, otherAuth)).data as unknown as {
+      slug: string;
+      tables: number;
+    }[];
+    assert.deepEqual(
+      mine.map((broadcast) => [broadcast.slug, broadcast.tables]),
+      [[slug, 4]],
+    );
+    const access = (await call('GET', `/transmision/${slug}/acceso`)).data as unknown as Access;
+    assert.deepEqual(
+      access.broadcasters.map((broadcaster) => broadcaster.email),
+      ['beto@club.test'],
+    );
+  });
+
+  it('el encargado lleva los marcadores y ve el torneo, pero no lo cambia', async () => {
+    const broadcast = await call('GET', `/transmision/${slug}`, undefined, otherAuth);
+    assert.equal(broadcast.status, 200);
+    assert.equal(broadcast.data.role, 'broadcaster');
+    assert.equal((await call('GET', `/transmision/${slug}`)).data.role, 'organizer');
+    const opened = await call('PUT', mesa(4), undefined, otherAuth);
+    assert.equal(opened.status, 200);
+    const loaded = await call(
+      'POST',
+      `${mesa(4)}/partidos`,
+      { players: [['Uno'], ['Dos']] },
+      otherAuth,
+    );
+    assert.equal(board(loaded.data).current?.rules.bestOf, 3);
+    // The tournament, read only: its matches to load the queue.
+    const tournament = await call('GET', `/transmision/${slug}/torneo`, undefined, otherAuth);
+    assert.equal(tournament.status, 200);
+    assert.equal(tournament.data.name, 'Abierto en vivo');
+    // The organizer's own routes stay closed to them.
+    assert.equal((await call('GET', `/torneos/${slug}`, undefined, otherAuth)).status, 404);
+    assert.equal(
+      (await call('POST', `/transmision/${slug}/acceso/enlace`, undefined, otherAuth)).status,
+      404,
+    );
+  });
+
+  it('un enlace renovado o quitado ya no deja entrar; y el organizador puede sacar a un encargado', async () => {
+    const before = (await call('GET', `/transmision/${slug}/acceso`)).data as unknown as Access;
+    const renewed = (await call('POST', `/transmision/${slug}/acceso/enlace`))
+      .data as unknown as Access;
+    assert.notEqual(renewed.code, before.code);
+    assert.equal(
+      (await call('POST', '/transmision/unirse', { code: before.code }, otherAuth)).status,
+      404,
+    );
+    // Those who joined stay.
+    assert.equal(renewed.broadcasters.length, 1);
+    const removedLink = (await call('DELETE', `/transmision/${slug}/acceso/enlace`))
+      .data as unknown as Access;
+    assert.equal(removedLink.code, null);
+    assert.equal(
+      (await call('POST', '/transmision/unirse', { code: renewed.code }, otherAuth)).status,
+      404,
+    );
+
+    const [broadcaster] = renewed.broadcasters;
+    assert.ok(broadcaster);
+    const left = (
+      await call('DELETE', `/transmision/${slug}/acceso/transmisores/${broadcaster.id}`)
+    ).data as unknown as Access;
+    assert.deepEqual(left.broadcasters, []);
+    assert.equal((await call('GET', `/transmision/${slug}`, undefined, otherAuth)).status, 404);
+    assert.equal((await call('PUT', mesa(4), undefined, otherAuth)).status, 404);
+  });
+});
+
+describe('Transmisión: lado público', () => {
+  it('se lee por el código, sin sesión; un código renovado deja de servir', async () => {
+    const { code } = board((await call('PUT', mesa(1))).data);
+    const seen = await call('GET', `/vivo/${code}`, undefined, '');
+    assert.equal(seen.status, 200);
+    assert.equal(board(seen.data).tournament, 'Abierto en vivo');
+    assert.equal((await call('GET', '/vivo/no-existe-este-codigo', undefined, '')).status, 404);
+    const renewed = board((await call('POST', `${mesa(1)}/codigo`)).data);
+    assert.notEqual(renewed.code, code);
+    assert.equal((await call('GET', `/vivo/${code}`, undefined, '')).status, 404);
+    assert.equal((await call('GET', `/vivo/${renewed.code}`, undefined, '')).status, 200);
+  });
+
+  it('cada mesa lleva su directo de YouTube, que se ve en el lado público', async () => {
+    const youtube = `${mesa(4)}/youtube`;
+    // Setting it opens the table's scoreboard if it had none.
+    const set = await call('PUT', youtube, {
+      url: 'https://www.youtube.com/live/dQw4w9WgXcQ?si=x',
+    });
+    assert.equal(set.status, 200);
+    const view = board(set.data) as Board & { youtube: string | null };
+    assert.equal(view.youtube, 'dQw4w9WgXcQ');
+    const seen = await call('GET', `/vivo/${view.code}`, undefined, '');
+    assert.equal(seen.data.youtube, 'dQw4w9WgXcQ');
+
+    const wrong = await call('PUT', youtube, { url: 'https://vimeo.com/123' });
+    assert.equal(wrong.status, 400);
+    assert.match(String(wrong.data.error), /YouTube/);
+    // Still the one before.
+    assert.equal(
+      (await call('GET', `/vivo/${view.code}`, undefined, '')).data.youtube,
+      'dQw4w9WgXcQ',
+    );
+
+    assert.equal((await call('PUT', youtube, { url: null })).data.youtube, null);
+
+    // Each side's delegation goes with the match (shown next to the names on air).
+    const loaded = await call('POST', `${mesa(4)}/partidos`, {
+      players: [['Uno'], ['Dos']],
+      delegations: ['ANT', ''],
+    });
+    assert.equal(loaded.status, 200);
+    const current = (loaded.data.current ?? {}) as { delegations?: unknown };
+    assert.deepEqual(current.delegations, ['ANT', '']);
+    assert.equal(
+      (
+        await call('POST', `${mesa(4)}/partidos`, {
+          players: [['Uno'], ['Dos']],
+          delegations: ['ANT'],
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (await call('PUT', youtube, { url: 'https://youtu.be/dQw4w9WgXcQ' }, otherAuth)).status,
+      404,
+    );
+  });
+
+  it('el stream manda el marcador al conectarse y de nuevo con cada cambio', async () => {
+    const { code } = board((await call('PUT', mesa(3))).data);
+    await call('POST', `${mesa(3)}/partidos`, { players: [['Uno'], ['Dos']], bestOf: 3 });
+    await call('PUT', `${mesa(3)}/partido/saque`, { side: 0 });
+    const controller = new AbortController();
+    const response = await fetch(`${api}/vivo/${code}/eventos`, { signal: controller.signal });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
+    const reader = (response.body as ReadableStream<Uint8Array> | null)?.getReader();
+    assert.ok(reader);
+    const decoder = new TextDecoder();
+    let buffer = '';
+    /** The next scoreboard sent. */
+    const next = async (): Promise<Board> => {
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end >= 0) {
+          const chunk = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          if (chunk.startsWith('data: ')) return JSON.parse(chunk.slice(6)) as Board;
+          continue;
+        }
+        const { value, done } = await reader.read();
+        if (done) throw new Error('El stream se cerró.');
+        buffer += decoder.decode(value, { stream: true });
+      }
+    };
+    assert.deepEqual((await next()).current?.state.points, [0, 0]);
+    await call('POST', `${mesa(3)}/partido/eventos`, { type: 'point', side: 1 });
+    assert.deepEqual((await next()).current?.state.points, [0, 1]);
+    controller.abort();
+  });
+});

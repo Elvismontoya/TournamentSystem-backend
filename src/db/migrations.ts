@@ -832,6 +832,105 @@ END $$;
 ALTER FUNCTION tocar_actualizado() SET search_path = '';
 `;
 
+/**
+ * The live scoreboards of the broadcast (Transmisión), apart from the tournament's results:
+ * they never change them. One scoreboard per table that is streamed, with a public code (the
+ * overlay's and the public page's URL, the same for every match of that table). Its matches go
+ * one after another (the last one is on air); each one is its sides as shown (names written
+ * when it was loaded: from the tournament or by hand), its rules and who served first, plus its
+ * events in order (a point, a correction of the set's score, a card, a W.O.): the score is
+ * worked out from them (domain/liveScore.ts), and undoing is deleting the last one.
+ *
+ * The broadcast is run by other accounts than the organizer's: the organizer shares the
+ * tournament with them by a link of its own (not the public one), and whoever opens it logged
+ * in becomes one of its broadcasters. They score the streamed tables; they can't change the
+ * tournament. The link can be renewed or taken away, and each broadcaster removed.
+ */
+const LIVE_SCOREBOARDS = `
+CREATE TYPE tipo_evento_vivo AS ENUM ('punto', 'ajuste', 'tarjeta', 'wo');
+
+CREATE TABLE transmision_enlaces (
+  torneo_id uuid PRIMARY KEY REFERENCES torneos ON DELETE CASCADE,
+  codigo    text NOT NULL UNIQUE CHECK (codigo ~ '^[A-Za-z0-9_-]{16,64}$'),
+  creado    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE transmisores (
+  torneo_id  uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  usuario_id uuid NOT NULL REFERENCES usuarios ON DELETE CASCADE,
+  desde      timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (torneo_id, usuario_id)
+);
+CREATE INDEX transmisores_usuario ON transmisores (usuario_id);
+
+CREATE TABLE marcadores (
+  id        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  torneo_id uuid NOT NULL REFERENCES torneos ON DELETE CASCADE,
+  mesa      smallint NOT NULL CHECK (mesa BETWEEN 1 AND 100),
+  codigo    text NOT NULL UNIQUE CHECK (codigo ~ '^[A-Za-z0-9_-]{16,64}$'),
+  creado    timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (torneo_id, mesa)
+);
+
+CREATE TABLE marcador_partidos (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  marcador_id uuid NOT NULL REFERENCES marcadores ON DELETE CASCADE,
+  orden       integer NOT NULL CHECK (orden >= 1),
+  -- The tournament's match it shows (null: written by hand).
+  referencia  text CHECK (char_length(referencia) BETWEEN 1 AND 200),
+  competencia text NOT NULL DEFAULT '' CHECK (char_length(competencia) <= 120),
+  fase        text NOT NULL DEFAULT '' CHECK (char_length(fase) <= 120),
+  jugadores_a text[] NOT NULL CHECK (cardinality(jugadores_a) BETWEEN 1 AND 2),
+  jugadores_b text[] NOT NULL CHECK (cardinality(jugadores_b) = cardinality(jugadores_a)),
+  -- A match of an encounter between teams: the matches of one encounter share its key.
+  encuentro   text CHECK (char_length(encuentro) BETWEEN 1 AND 200),
+  equipos     text[] CHECK (cardinality(equipos) = 2),
+  mejor_de    smallint NOT NULL CHECK (mejor_de BETWEEN 1 AND 9 AND mejor_de % 2 = 1),
+  puntos_set  smallint NOT NULL CHECK (puntos_set > 0),
+  margen_set  smallint NOT NULL CHECK (margen_set > 0),
+  -- Who serves first (null until the referee picks): the side, and in doubles which player
+  -- of it serves and which of the other side receives.
+  saca        smallint CHECK (saca IN (0, 1)),
+  sacador     smallint NOT NULL DEFAULT 0 CHECK (sacador IN (0, 1)),
+  receptor    smallint NOT NULL DEFAULT 0 CHECK (receptor IN (0, 1)),
+  creado      timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (marcador_id, orden),
+  CHECK ((encuentro IS NULL) = (equipos IS NULL))
+);
+
+CREATE TABLE marcador_eventos (
+  partido_id uuid NOT NULL REFERENCES marcador_partidos ON DELETE CASCADE,
+  orden      integer NOT NULL CHECK (orden >= 1),
+  tipo       tipo_evento_vivo NOT NULL,
+  lado       smallint CHECK (lado IN (0, 1)),
+  tarjeta    tipo_tarjeta,
+  puntos     smallint[] CHECK (cardinality(puntos) = 2),
+  creado     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (partido_id, orden),
+  CHECK ((tipo = 'ajuste') = (lado IS NULL)),
+  CHECK ((tipo = 'ajuste') = (puntos IS NOT NULL)),
+  CHECK ((tipo = 'tarjeta') = (tarjeta IS NOT NULL))
+);
+`;
+
+/**
+ * Each streamed table's YouTube broadcast, set by whoever runs it: the video's id (the public
+ * page embeds it; null: not given yet).
+ */
+const TABLE_STREAMS = `
+ALTER TABLE marcadores ADD COLUMN youtube text CHECK (youtube ~ '^[A-Za-z0-9_-]{11}$');
+`;
+
+/**
+ * The delegation of each side of a scoreboard's match ("ANT", "ANT / BOG" for a pair of two
+ * leagues), shown next to the names on air where a flag would go; '' for a side without one.
+ */
+const LIVE_DELEGATIONS = `
+ALTER TABLE marcador_partidos ADD COLUMN delegaciones text[]
+  CHECK (cardinality(delegaciones) = 2 AND char_length(delegaciones[1]) <= 40
+         AND char_length(delegaciones[2]) <= 40);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -853,6 +952,9 @@ export const MIGRATIONS: Migration[] = [
   { version: 14, name: 'códigos de liga de hasta 20', sql: LONGER_CODES },
   { version: 15, name: 'categoría Libre', sql: FREE_CATEGORY },
   { version: 16, name: 'sin permisos para los roles públicos de Supabase', sql: NO_PUBLIC_ROLES },
+  { version: 17, name: 'marcadores en vivo de la transmisión', sql: LIVE_SCOREBOARDS },
+  { version: 18, name: 'video de YouTube de cada mesa', sql: TABLE_STREAMS },
+  { version: 19, name: 'delegación de cada lado en el marcador', sql: LIVE_DELEGATIONS },
 ];
 
 /** What the migrations need from the database. */

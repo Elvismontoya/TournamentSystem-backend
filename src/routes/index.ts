@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { authenticate } from '../middleware/auth.ts';
 import { accountRouter } from './account.routes.ts';
 import { authRouter } from './auth.routes.ts';
+import { broadcastRouter, publicLiveRouter } from './live.routes.ts';
 import { tournamentsRouter } from './tournaments.routes.ts';
 
 export const apiRouter = Router();
@@ -13,3 +14,6 @@ apiRouter.use(authenticate);
 apiRouter.use('/sesion', authRouter);
 apiRouter.use('/cuenta', accountRouter);
 apiRouter.use('/torneos', tournamentsRouter);
+// Transmisión: the organizer's live scoreboards, and their public side (overlay, public page).
+apiRouter.use('/transmision', broadcastRouter);
+apiRouter.use('/vivo', publicLiveRouter);

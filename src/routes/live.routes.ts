@@ -1,0 +1,47 @@
+// Transmisión. Mounted at /api/transmision: the live scoreboards of the streamed tables, run
+// by the tournament's broadcasters (accounts the organizer shared it with by the broadcast
+// link) or by its organizer; and the organizer's side of that link. The service checks who
+// asks without reading the whole tournament. Their public side by code is mounted at /api/vivo
+// (read only: the overlay and the public page); its stream of changes
+// (GET /api/vivo/:code/eventos) is in app.ts, outside a request's transaction.
+import { Router } from 'express';
+import * as controller from '../controllers/live.controller.ts';
+import { requireAuth } from '../middleware/auth.ts';
+
+export const broadcastRouter = Router();
+
+broadcastRouter.use(requireAuth);
+
+// The account's broadcasts, and joining one by its link.
+broadcastRouter.get('/', controller.myBroadcasts);
+broadcastRouter.post('/unirse', controller.joinBroadcast);
+
+const tournament = '/:tournamentId';
+const table = `${tournament}/mesas/:table`;
+
+// The organizer: the broadcast link (renewed or taken away) and who joined by it.
+broadcastRouter.get(`${tournament}/acceso`, controller.getAccess);
+broadcastRouter.post(`${tournament}/acceso/enlace`, controller.renewInvite);
+broadcastRouter.delete(`${tournament}/acceso/enlace`, controller.removeInvite);
+broadcastRouter.delete(`${tournament}/acceso/transmisores/:userId`, controller.removeBroadcaster);
+
+// The tournament, read only (its matches by table and time), and every table's scoreboard.
+broadcastRouter.get(`${tournament}/torneo`, controller.tournamentForBroadcast);
+broadcastRouter.get(tournament, controller.getBroadcast);
+// The table's scoreboard (created, with its code, the first time).
+broadcastRouter.put(table, controller.openBoard);
+// A new public code (the old links stop working).
+broadcastRouter.post(`${table}/codigo`, controller.renewCode);
+// The table's YouTube broadcast (its link; null takes it away).
+broadcastRouter.put(`${table}/youtube`, controller.setYoutube);
+// The match on air: load the next one, or take it off (loaded by mistake).
+broadcastRouter.post(`${table}/partidos`, controller.loadMatch);
+broadcastRouter.delete(`${table}/partido`, controller.removeMatch);
+// Who serves first, then each point, correction, card or W.O.; and undoing the last one.
+broadcastRouter.put(`${table}/partido/saque`, controller.setServe);
+broadcastRouter.post(`${table}/partido/eventos`, controller.addEvent);
+broadcastRouter.delete(`${table}/partido/eventos/ultimo`, controller.undo);
+
+export const publicLiveRouter = Router();
+
+publicLiveRouter.get('/:code', controller.publicBoard);

@@ -492,7 +492,7 @@ describe('Esquema y mantenimiento', () => {
 
       assert.deepEqual(
         await migrate(migrationClient(old)),
-        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
       );
       // Migration 13: the categories are named U11, U13…; Mayores stays.
       assert.deepEqual(

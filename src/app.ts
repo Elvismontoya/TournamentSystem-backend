@@ -1,6 +1,7 @@
 // Express app: middleware, routes and error handling (no listen, so it can be tested).
 import compression from 'compression';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
+import { streamBoard } from './controllers/live.controller.ts';
 import { unitOfWork } from './db/context.ts';
 import type { Database } from './db/database.ts';
 import { HttpError } from './httpError.ts';
@@ -109,6 +110,10 @@ export function createApp(db: Database) {
       },
     );
   });
+
+  // A live scoreboard's changes (Transmisión: the overlay, the public page). Open for hours, so
+  // outside a request's transaction: each send reads in its own short one.
+  app.get('/api/vivo/:code/eventos', streamBoard(db));
 
   // The attempt limits count first, each on its own (routes/limits.routes.ts). Then each request
   // runs in a transaction; its answer goes out once its changes are committed (db/context.ts).
