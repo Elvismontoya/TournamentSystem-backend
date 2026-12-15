@@ -161,6 +161,57 @@ describe('Marcador en vivo: sets y partido', () => {
     ]);
     assert.deepEqual(state.cards, [[], ['A', 'TO']]);
   });
+
+  it('la AR1 da 1 punto al rival y la AR2 le da 2', () => {
+    const cards: LiveEvent[] = [
+      ...points(0, 1),
+      { type: 'card', side: 1, card: 'A' },
+      { type: 'card', side: 1, card: 'AR1' },
+    ];
+    assert.deepEqual(liveState(SINGLES, A_SERVES, cards).points, [2, 1]);
+    const state = liveState(SINGLES, A_SERVES, [...cards, { type: 'card', side: 1, card: 'AR2' }]);
+    assert.deepEqual(state.points, [4, 1]);
+    assert.deepEqual(state.cards, [[], ['A', 'AR1', 'AR2']]);
+    // The penalty points count for the serve as any other: 5 played, A serves again.
+    assert.equal(serveText(SINGLES, [...cards, { type: 'card', side: 1, card: 'AR2' }]), 'A0>B0');
+  });
+
+  it('los puntos de castigo que no caben en el set pasan al siguiente', () => {
+    // 9-5 and the AR1 against B: 10-5. Then the AR2: its first point wins the set, the second
+    // starts the next one.
+    const events: LiveEvent[] = [
+      { type: 'adjust', points: [9, 5] },
+      { type: 'card', side: 1, card: 'A' },
+      { type: 'card', side: 1, card: 'AR1' },
+    ];
+    let state = liveState(SINGLES, A_SERVES, [...events, { type: 'card', side: 1, card: 'AR2' }]);
+    assert.deepEqual(state.points, [11, 5]);
+    assert.equal(state.setOver, 0);
+    state = liveState(SINGLES, A_SERVES, [
+      ...events,
+      { type: 'card', side: 1, card: 'AR2' },
+      { type: 'nextSet', side: 0 },
+    ]);
+    assert.deepEqual(state.sets, [[11, 5]]);
+    assert.deepEqual(state.points, [1, 0]);
+    // Given with the set already won, both go to the next one.
+    state = liveState(SINGLES, A_SERVES, [
+      { type: 'adjust', points: [11, 5] },
+      { type: 'card', side: 1, card: 'A' },
+      { type: 'card', side: 1, card: 'AR1' },
+      { type: 'card', side: 1, card: 'AR2' },
+      { type: 'nextSet', side: 0 },
+    ]);
+    assert.deepEqual(state.points, [3, 0]);
+    // The set that wins the match leaves nothing for after.
+    const last = liveState({ ...SINGLES, bestOf: 1 }, A_SERVES, [
+      ...events,
+      { type: 'card', side: 1, card: 'AR2' },
+      { type: 'nextSet', side: 0 },
+    ]);
+    assert.equal(last.winner, 0);
+    assert.deepEqual(last.points, [0, 0]);
+  });
 });
 
 describe('Marcador en vivo: saque', () => {
@@ -235,6 +286,28 @@ describe('Marcador en vivo: qué se puede hacer', () => {
       eventRefusal(SINGLES, A_SERVES, events, { type: 'card', side: 1, card: 'TO' }),
       null,
     );
+  });
+
+  it('la amarilla y roja va después de la amarilla: A → AR1 → AR2, una vez cada una', () => {
+    const card = (
+      given: LiveEvent[],
+      side: Side,
+      which: 'A' | 'AR1' | 'AR2',
+      serve: LiveServe | null = A_SERVES,
+    ) => eventRefusal(SINGLES, serve, given, { type: 'card', side, card: which });
+    assert.match(card([], 0, 'AR1') ?? '', /Primero va la amarilla/);
+    assert.match(card([], 0, 'AR2') ?? '', /Primero va la amarilla/);
+    const yellow: LiveEvent[] = [{ type: 'card', side: 0, card: 'A' }];
+    assert.equal(card(yellow, 0, 'AR1'), null);
+    // The other side's yellow doesn't count.
+    assert.match(card(yellow, 1, 'AR1') ?? '', /Primero va la amarilla/);
+    assert.match(card(yellow, 0, 'AR2') ?? '', /Primero va la AR1/);
+    const first: LiveEvent[] = [...yellow, { type: 'card', side: 0, card: 'AR1' }];
+    assert.match(card(first, 0, 'AR1') ?? '', /ya tiene su AR1/);
+    assert.equal(card(first, 0, 'AR2'), null);
+    // Not before the serve, nor once the match is over (it gives points).
+    assert.match(card(yellow, 0, 'AR1', null) ?? '', /quién saca/);
+    assert.match(card([...yellow, { type: 'walkover', side: 1 }], 0, 'AR1') ?? '', /terminó/);
   });
 
   it('con el partido terminado no se suman puntos', () => {

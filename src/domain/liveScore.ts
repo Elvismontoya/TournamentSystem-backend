@@ -1,5 +1,5 @@
-// The live scoreboard of a broadcast match (Transmisión): point by point, only for the stream
-// and the public page. It never touches the tournament's results, which are entered as always.
+// The live scoreboard of a broadcast match (Transmisión): point by point, for the stream and the
+// public page (a tournament's match also writes its result: see live.service).
 //
 // A match on the scoreboard is its settings plus a list of events (a point, a correction of
 // the set's score, a card, a W.O.). Everything shown is worked out from that list: the sets,
@@ -17,6 +17,10 @@
 // take turns (server → receiver → server's partner → receiver's partner); in each set the first
 // receiver is the player who served to the first server in the set before; and in the deciding
 // set, when a side reaches 5 points, the receiving pair changes its order of receiving.
+//
+// Cards: a yellow and red only comes after the side's yellow (A), in order and once each (A →
+// AR1 → AR2, as on the tournament's sheet), and gives the other side 1 (AR1) or 2 (AR2) points. A point that doesn't fit in the set (it was already won, or the first of
+// the two won it) goes to the next set, when it starts; once the match is won, none is left.
 
 import type { MatchCard } from '../models/tournament.ts';
 
@@ -92,6 +96,9 @@ export interface LiveState {
 
 export const setsToWinOf = (bestOf: number): number => Math.ceil(bestOf / 2);
 
+/** Points a card gives the other side: the yellow and reds. */
+export const PENALTY_POINTS: Record<MatchCard, number> = { A: 0, AR1: 1, AR2: 2, TO: 0 };
+
 /** A set's score is a won set: `side` reached the points with the lead. */
 function setWinner(points: [number, number], rules: LiveMatchRules): Side | null {
   for (const side of [0, 1] as const) {
@@ -165,8 +172,13 @@ export function liveState(
   let setOver = null as Side | null;
   // Deciding set (doubles): the turn during which a side reached 5 points.
   let swapTurn: number | null = null;
+  // Penalty points that didn't fit in the set: they start the next one.
+  let carried: [number, number] = [0, 0];
 
-  /** The won set counts: its score goes to the list and the next one starts at 0-0. */
+  /**
+   * The won set counts: its score goes to the list and the next one starts at 0-0 (or with the
+   * penalty points carried, unless the match is over).
+   */
   const closeSet = (won: Side) => {
     sets.push(points);
     setsWon[won] += 1;
@@ -174,6 +186,8 @@ export function liveState(
     swapTurn = null;
     setOver = null;
     if (setsWon[won] >= toWin) winner = won;
+    else points = carried;
+    carried = [0, 0];
   };
   /**
    * A won set waits on the scoreboard as it ended: for the next one to start or, if it wins the
@@ -198,9 +212,28 @@ export function liveState(
     }
   };
 
+  /** A point for `side`: the set goes on until it is won (then it waits for the next one). */
+  const score = (side: Side) => {
+    points = side === 0 ? [points[0] + 1, points[1]] : [points[0], points[1] + 1];
+    // The order changes for the next point: the turn it is played in.
+    markSwap(serveTurn(points, rules.gamePoints));
+    checkSet();
+  };
+
+  /** A card: a yellow and red gives the other side its points (none once the match is over). */
+  const giveCard = (side: Side, card: MatchCard) => {
+    cards[side].push(card);
+    if (winner !== null) return;
+    const to = other(side);
+    for (let given = 0; given < PENALTY_POINTS[card]; given += 1) {
+      if (setOver === null) score(to);
+      else carried[to] += 1;
+    }
+  };
+
   for (const event of events) {
     if (event.type === 'card') {
-      cards[event.side].push(event.card);
+      giveCard(event.side, event.card);
       continue;
     }
     if (winner !== null) {
@@ -217,10 +250,7 @@ export function liveState(
     } else if (event.type === 'point') {
       // Not while a finished set waits for the next one (refused anyway).
       if (setOver !== null) continue;
-      points = event.side === 0 ? [points[0] + 1, points[1]] : [points[0], points[1] + 1];
-      // The order changes for the next point: the turn it is played in.
-      markSwap(serveTurn(points, rules.gamePoints));
-      checkSet();
+      score(event.side);
     } else {
       // A correction, also of a finished set still on the scoreboard.
       points = [event.points[0], event.points[1]];
@@ -254,6 +284,28 @@ export function liveState(
   };
 }
 
+/**
+ * Why a card can't be given to `side` now (null: it can): one time-out a match; a yellow and
+ * red (it gives points) after the yellow (AR2 after AR1), once, in a match being played.
+ */
+function cardRefusal(state: LiveState, side: Side, card: MatchCard): string | null {
+  if (card === 'TO' && state.cards[side].includes('TO')) {
+    return 'Ese lado ya pidió su tiempo muerto en este partido.';
+  }
+  if (PENALTY_POINTS[card] === 0) return null;
+  const given = state.cards[side];
+  if (!given.includes('A')) {
+    return 'Primero va la amarilla (A): la amarilla y roja se saca después.';
+  }
+  if (card === 'AR2' && !given.includes('AR1')) {
+    return 'Primero va la AR1 (1 punto): la AR2 se saca después.';
+  }
+  if (given.includes(card)) return `Ese lado ya tiene su ${card}.`;
+  if (state.finished) return 'El partido ya terminó: la amarilla y roja ya no da puntos.';
+  if (!state.started) return 'Primero elige quién saca.';
+  return null;
+}
+
 /** Why an event can't be added to the match now (null: it can). */
 export function eventRefusal(
   rules: LiveMatchRules,
@@ -262,12 +314,7 @@ export function eventRefusal(
   event: LiveEvent,
 ): string | null {
   const state = liveState(rules, serve, events);
-  if (event.type === 'card') {
-    if (event.card === 'TO' && state.cards[event.side].includes('TO')) {
-      return 'Ese lado ya pidió su tiempo muerto en este partido.';
-    }
-    return null;
-  }
+  if (event.type === 'card') return cardRefusal(state, event.side, event.card);
   if (state.finished && (event.type !== 'adjust' || state.walkover)) {
     return state.walkover
       ? 'El partido terminó por W.O.: quítalo y vuelve a cargarlo para corregirlo.'

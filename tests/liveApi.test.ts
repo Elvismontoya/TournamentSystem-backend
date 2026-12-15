@@ -1,6 +1,6 @@
 // Transmisión through the API: a table's scoreboard, its matches one after another (from the
 // tournament or by hand), serve, points, cards, undo, the encounter's score, the public code
-// and its stream of changes. Never the tournament's results. Run with: npm test
+// and its stream of changes; a tournament's match writes its result. Run with: npm test
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -248,10 +248,22 @@ describe('Transmisión: marcador de una mesa', () => {
   it('una tarjeta dada por error se quita (la A con sus AR1 y AR2)', async () => {
     const remove = (side: number, card: string) =>
       call('DELETE', `${mesa(1)}/partido/tarjetas/${String(side)}/${card}`);
-    await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 1, card: 'AR1' });
+    // No yellow and red before the yellow; with it, a point for the other side.
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 0, card: 'AR1' }))
+        .status,
+      409,
+    );
+    let view = board(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 1, card: 'AR1' }))
+        .data,
+    );
+    assert.deepEqual(view.current?.state.points, [1, 0]);
     await call('POST', `${mesa(1)}/partido/eventos`, { type: 'card', side: 0, card: 'A' });
-    let view = board((await remove(1, 'A')).data);
+    view = board((await remove(1, 'A')).data);
     assert.deepEqual(view.current?.state.cards, [['TO', 'A'], []]);
+    // Its point goes with it.
+    assert.deepEqual(view.current.state.points, [0, 0]);
     // The time-out goes too, and can be asked for again.
     view = board((await remove(0, 'TO')).data);
     assert.deepEqual(view.current?.state.cards, [['A'], []]);

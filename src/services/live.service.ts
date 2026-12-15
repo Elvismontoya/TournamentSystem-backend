@@ -659,10 +659,10 @@ const LATER_CARDS: Record<MatchCard, MatchCard[]> = {
 /**
  * Takes a card (or the time-out) of one side off the match on air, given by mistake: its last
  * one, with the later yellow/reds of that side (an A takes its AR1 and AR2). It leaves the
- * overlay too. The score doesn't change (cards don't go to the tournament's result).
+ * overlay too, and so do the points a yellow and red gave (the tournament's result with them).
  */
 export function removeCard(target: Target, side: Side, card: MatchCard): Promise<BoardView> {
-  return change(target, async (board) => {
+  return change(target, async (board, tournament) => {
     const match = await currentMatch(board);
     const events = await eventsNow(match);
     const own = events.filter(
@@ -679,6 +679,7 @@ export function removeCard(target: Target, side: Side, card: MatchCard): Promise
         LATER_CARDS[card].includes(stored.event.card),
     );
     await repo.deleteEvents(match.id, [given.order, ...later.map((stored) => stored.order)]);
+    return saveResult(tournament, match, events, await eventsNow(match));
   });
 }
 
