@@ -288,6 +288,16 @@ describe('Marcador en vivo: qué se puede hacer', () => {
     );
   });
 
+  it('una sola amarilla por lado', () => {
+    const yellow: LiveEvent[] = [{ type: 'card', side: 0, card: 'A' }];
+    const card = (given: LiveEvent[], side: Side) =>
+      eventRefusal(SINGLES, A_SERVES, given, { type: 'card', side, card: 'A' });
+    assert.equal(card([], 0), null);
+    assert.match(card(yellow, 0) ?? '', /ya tiene su amarilla/);
+    // The other side still can get its own.
+    assert.equal(card(yellow, 1), null);
+  });
+
   it('la amarilla y roja va después de la amarilla: A → AR1 → AR2, una vez cada una', () => {
     const card = (
       given: LiveEvent[],

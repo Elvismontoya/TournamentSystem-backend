@@ -285,12 +285,16 @@ export function liveState(
 }
 
 /**
- * Why a card can't be given to `side` now (null: it can): one time-out a match; a yellow and
- * red (it gives points) after the yellow (AR2 after AR1), once, in a match being played.
+ * Why a card can't be given to `side` now (null: it can): one time-out and one yellow a match;
+ * a yellow and red (it gives points) after the yellow (AR2 after AR1), once, in a match being
+ * played.
  */
 function cardRefusal(state: LiveState, side: Side, card: MatchCard): string | null {
   if (card === 'TO' && state.cards[side].includes('TO')) {
     return 'Ese lado ya pidió su tiempo muerto en este partido.';
+  }
+  if (card === 'A' && state.cards[side].includes('A')) {
+    return 'Ese lado ya tiene su amarilla: solo se da una por partido (después va la AR1).';
   }
   if (PENALTY_POINTS[card] === 0) return null;
   const given = state.cards[side];
