@@ -173,13 +173,15 @@ function event(data: Record<string, unknown>): LiveEvent {
   if (type === 'point') return { type, side: side(data.side, 'side') };
   if (type === 'walkover') return { type, side: side(data.side, 'side') };
   if (type === 'card') return { type, side: side(data.side, 'side'), card: card(data.card) };
-  if (type === 'adjust') {
+  if (type === 'server') return { type, player: side(data.player, 'player') };
+  if (type === 'adjust' || type === 'setScore') {
     if (!Array.isArray(data.points) || data.points.length !== 2) {
       throw new HttpError(400, '«points» debe tener los puntos de los dos lados.');
     }
-    return { type, points: [int(data.points[0], 'points'), int(data.points[1], 'points')] };
+    const points: [number, number] = [int(data.points[0], 'points'), int(data.points[1], 'points')];
+    return type === 'adjust' ? { type, points } : { type, set: int(data.set, 'set'), points };
   }
-  throw new HttpError(400, '«type» debe ser point, adjust, card o walkover.');
+  throw new HttpError(400, '«type» debe ser point, adjust, card, walkover, server o setScore.');
 }
 
 export const addEvent: RequestHandler = async (request, response) => {
@@ -187,7 +189,9 @@ export const addEvent: RequestHandler = async (request, response) => {
 };
 
 export const nextSet: RequestHandler = async (request, response) => {
-  response.json(await service.nextSet(await target(request, response)));
+  // «auto»: started by the referee's page after the break between sets.
+  const auto = body(request).auto === true;
+  response.json(await service.nextSet(await target(request, response), auto));
 };
 
 export const removeCard: RequestHandler = async (request, response) => {

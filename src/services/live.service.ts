@@ -13,6 +13,8 @@ import { afterCommit } from '../db/context.ts';
 import {
   eventRefusal,
   liveState,
+  PENALTY_POINTS,
+  setsToWinOf,
   type LiveEvent,
   type LiveMatchRules,
   type LiveServe,
@@ -59,6 +61,11 @@ export interface LiveMatchView {
   timeouts: [string | null, string | null];
   /** The last card given (to show it a moment on air), or null. */
   lastCard: { side: Side; card: string; at: string } | null;
+  /**
+   * When the set waiting on the scoreboard was won (ISO), or null: the referee's pages start the
+   * next one by themselves after the break between sets.
+   */
+  setOverAt: string | null;
   /** There is something to undo (an event, or the serve picked). */
   canUndo: boolean;
 }
@@ -261,6 +268,19 @@ const stateOf = (match: repo.LiveMatchRow, events: repo.StoredEvent[]): LiveStat
     events.map(({ event }) => event),
   );
 
+/**
+ * When the last change of the set's score happened (a point, a correction, or a yellow and red
+ * with its points): for a set waiting on the scoreboard, when it was won.
+ */
+function wonAt(events: repo.StoredEvent[]): string | undefined {
+  return events.findLast(
+    ({ event }) =>
+      event.type === 'point' ||
+      event.type === 'adjust' ||
+      (event.type === 'card' && PENALTY_POINTS[event.card] > 0),
+  )?.at;
+}
+
 /** A match as shown, with the encounter's score from the matches before it on the table. */
 function matchView(
   match: repo.LiveMatchRow,
@@ -288,6 +308,7 @@ function matchView(
     lastCard = { side: event.side, card: event.card, at };
   }
   return {
+    setOverAt: state.setOver === null ? null : (wonAt(events) ?? null),
     id: match.id,
     order: match.order,
     reference: match.reference,
@@ -718,13 +739,24 @@ export function addEvent(target: Target, event: LiveEvent): Promise<BoardView> {
 /**
  * The next set starts (or the match ends): the finished set, still on the scoreboard as it
  * ended, counts for its winner and the points go back to 0. A 409 while the set is played.
+ * `auto`: the referee's page starts it by itself after the break between sets; nothing is done
+ * (no 409) if it was already started (by another device), or if that set wins the match (the
+ * match is ended only by hand).
  */
-export function nextSet(target: Target): Promise<BoardView> {
+export function nextSet(target: Target, auto = false): Promise<BoardView> {
   return change(target, async (board, tournament) => {
     const match = await currentMatch(board);
     const events = (await repo.eventsOf([match.id])).get(match.id) ?? [];
+    const state = stateOf(match, events);
+    if (
+      auto &&
+      (state.setOver === null ||
+        state.setsWon[state.setOver] + 1 >= setsToWinOf(rulesOf(match).bestOf))
+    ) {
+      return undefined;
+    }
     // Its side is who won the set left on the scoreboard (any side if there is none: refused).
-    const event: LiveEvent = { type: 'nextSet', side: stateOf(match, events).setOver ?? 0 };
+    const event: LiveEvent = { type: 'nextSet', side: state.setOver ?? 0 };
     const refusal = eventRefusal(
       rulesOf(match),
       match.serve,

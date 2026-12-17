@@ -258,6 +258,40 @@ describe('Marcador en vivo: saque', () => {
     assert.equal(serveText(DOUBLES, [...set(0), ...set(1)], serve), 'A0>B1');
   });
 
+  it('dobles: en cada set siguiente la pareja que saca elige quién saca primero', () => {
+    // Set 1: A0>B1, B1>A1, A1>B0, B0>A0. In set 2 B serves: B0 chosen, A1 (who served to B0)
+    // receives.
+    const serve: LiveServe = { side: 0, server: 0, receiver: 1 };
+    const chosen = (player: Side): LiveEvent => ({ type: 'server', player });
+    assert.equal(serveText(DOUBLES, [...set(0), chosen(0)], serve), 'B0>A1');
+    // Chosen again before the first point: the last one counts.
+    assert.equal(serveText(DOUBLES, [...set(0), chosen(0), chosen(1)], serve), 'B1>A0');
+    // And the turns go on from there: B0>A1, A1>B1…
+    assert.equal(serveText(DOUBLES, [...set(0), chosen(0), ...points(1, 1)], serve), 'A1>B1');
+    // Set 2 started B0>A1 (B0>A1, A1>B1, B1>A0, A0>B0): in set 3 A chooses A0, B1 receives;
+    // by default A1 serves, to B0.
+    const twoSets = [...set(0), chosen(0), ...set(1)];
+    assert.equal(serveText(DOUBLES, twoSets, serve), 'A1>B0');
+    assert.equal(serveText(DOUBLES, [...twoSets, chosen(0)], serve), 'A0>B1');
+  });
+
+  it('dobles: quién saca en un set siguiente solo se elige antes de su primer punto', () => {
+    const serve: LiveServe = { side: 0, server: 0, receiver: 1 };
+    const pick: LiveEvent = { type: 'server', player: 0 };
+    assert.equal(liveState(DOUBLES, serve, set(0)).serverChoice, true);
+    assert.equal(eventRefusal(DOUBLES, serve, set(0), pick), null);
+    // Not in the first set (the serve picked at the start), nor after a point, nor in singles.
+    assert.equal(liveState(DOUBLES, serve, []).serverChoice, false);
+    assert.match(eventRefusal(DOUBLES, serve, [], pick) ?? '', /primer set/);
+    const played = [...set(0), ...points(0)];
+    assert.equal(liveState(DOUBLES, serve, played).serverChoice, false);
+    assert.match(eventRefusal(DOUBLES, serve, played, pick) ?? '', /ya se jugó/i);
+    assert.match(eventRefusal(SINGLES, A_SERVES, set(0), pick) ?? '', /individual/);
+    // While the won set waits for «Siguiente set».
+    const waiting = points(...times(11, 0));
+    assert.match(eventRefusal(DOUBLES, serve, waiting, pick) ?? '', /Siguiente set/);
+  });
+
   it('dobles: en el set decisivo la pareja que recibe cambia su orden al llegar uno a 5', () => {
     const deciding: LiveMatchRules = { ...DOUBLES, bestOf: 1 };
     // Before: A0>B0, B0>A1, A1>B1 … at 5-0 B0 receives instead of B1, and the turns go on.
@@ -354,5 +388,57 @@ describe('Marcador en vivo: qué se puede hacer', () => {
   it('el ajuste solo acepta puntos válidos', () => {
     assert.ok(eventRefusal(SINGLES, A_SERVES, [], { type: 'adjust', points: [-1, 3] }));
     assert.equal(eventRefusal(SINGLES, A_SERVES, [], { type: 'adjust', points: [5, 3] }), null);
+  });
+});
+
+describe('Marcador en vivo: corregir un set cerrado', () => {
+  const fix = (set: number, a: number, b: number): LiveEvent => ({
+    type: 'setScore',
+    set,
+    points: [a, b],
+  });
+
+  it('cambia su marcador, y quién lo ganó si hace falta', () => {
+    const two = [...set(0), ...set(1)];
+    assert.equal(eventRefusal(SINGLES, A_SERVES, two, fix(0, 11, 9)), null);
+    const fixed = liveState(SINGLES, A_SERVES, [...two, fix(0, 11, 9)]);
+    assert.deepEqual(fixed.sets, [
+      [11, 9],
+      [0, 11],
+    ]);
+    assert.deepEqual(fixed.setsWon, [1, 1]);
+    // The set lost, not won: the sets won follow.
+    const flipped = liveState(SINGLES, A_SERVES, [...set(0), ...set(0), fix(1, 9, 11)]);
+    assert.deepEqual(flipped.setsWon, [1, 1]);
+    assert.equal(flipped.finished, false);
+  });
+
+  it('un partido terminado que ya no tiene ganador sigue con el próximo set', () => {
+    const won = [...set(0), ...set(0), ...set(0)];
+    assert.equal(liveState(SINGLES, A_SERVES, won).finished, true);
+    const events = [...won, fix(2, 5, 11)];
+    assert.equal(eventRefusal(SINGLES, A_SERVES, won, fix(2, 5, 11)), null);
+    const state = liveState(SINGLES, A_SERVES, events);
+    assert.equal(state.finished, false);
+    assert.equal(state.winner, null);
+    assert.deepEqual(state.setsWon, [2, 1]);
+    assert.deepEqual(state.points, [0, 0]);
+    assert.notEqual(state.server, null);
+    assert.equal(eventRefusal(SINGLES, A_SERVES, events, { type: 'point', side: 1 }), null);
+  });
+
+  it('se rechaza lo que no puede ser', () => {
+    const two = [...set(0), ...set(1)];
+    assert.match(eventRefusal(SINGLES, A_SERVES, two, fix(2, 11, 3)) ?? '', /todavía no/);
+    assert.match(eventRefusal(SINGLES, A_SERVES, two, fix(0, 10, 9)) ?? '', /nadie gana/);
+    assert.match(eventRefusal(SINGLES, A_SERVES, two, fix(0, -1, 11)) ?? '', /entre 0 y 99/);
+    // A 2-1 playing the 4th: A winning the 2nd too would have ended the match.
+    const playing = [...set(0), ...set(1), ...set(0)];
+    assert.match(eventRefusal(SINGLES, A_SERVES, playing, fix(1, 11, 5)) ?? '', /habría terminado/);
+    // A won 3-1: the 2nd to A would have ended it in the 3rd.
+    const won = [...playing, ...set(0)];
+    assert.match(eventRefusal(SINGLES, A_SERVES, won, fix(1, 11, 5)) ?? '', /habría terminado/);
+    const walkover: LiveEvent[] = [{ type: 'walkover', side: 0 }];
+    assert.match(eventRefusal(SINGLES, A_SERVES, walkover, fix(0, 11, 3)) ?? '', /W\.O\./);
   });
 });

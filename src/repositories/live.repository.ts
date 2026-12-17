@@ -370,20 +370,24 @@ export async function setServe(matchId: string, serve: LiveServe | null): Promis
 interface EventDbRow {
   matchId: string;
   order: number;
-  type: 'punto' | 'ajuste' | 'tarjeta' | 'wo' | 'siguiente_set';
+  type: 'punto' | 'ajuste' | 'tarjeta' | 'wo' | 'siguiente_set' | 'saque' | 'corregir_set';
   side: number | null;
   card: MatchCard | null;
   points: number[] | null;
+  set: number | null;
   at: string;
 }
 
 function eventOf(row: EventDbRow): LiveEvent {
   const who = side(row.side ?? 0);
-  if (row.type === 'ajuste')
-    return { type: 'adjust', points: [row.points?.[0] ?? 0, row.points?.[1] ?? 0] };
+  const points: [number, number] = [row.points?.[0] ?? 0, row.points?.[1] ?? 0];
+  if (row.type === 'ajuste') return { type: 'adjust', points };
+  if (row.type === 'corregir_set') return { type: 'setScore', set: row.set ?? 0, points };
   if (row.type === 'tarjeta') return { type: 'card', side: who, card: row.card ?? 'A' };
   if (row.type === 'wo') return { type: 'walkover', side: who };
   if (row.type === 'siguiente_set') return { type: 'nextSet', side: who };
+  // Its «lado» is the player of the pair who serves first (0 or 1).
+  if (row.type === 'saque') return { type: 'server', player: who };
   return { type: 'point', side: who };
 }
 
@@ -393,7 +397,7 @@ export async function eventsOf(matchIds: string[]): Promise<Map<string, StoredEv
   if (matchIds.length === 0) return byMatch;
   const rows = await sql().query<EventDbRow>(
     `SELECT partido_id AS "matchId", orden AS "order", tipo AS type, lado AS side,
-            tarjeta AS card, puntos AS points, to_char(creado AT TIME ZONE 'UTC',
+            tarjeta AS card, puntos AS points, set_numero AS "set", to_char(creado AT TIME ZONE 'UTC',
             'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
      FROM marcador_eventos WHERE partido_id = ANY($1::uuid[]) ORDER BY partido_id, orden`,
     [matchIds],
@@ -410,19 +414,28 @@ const EVENT_TYPE = {
   card: 'tarjeta',
   walkover: 'wo',
   nextSet: 'siguiente_set',
+  server: 'saque',
+  setScore: 'corregir_set',
 } as const;
+
+/** The «lado» column of an event: its side, or the chosen server (none for a correction). */
+function sideColumn(event: LiveEvent): Side | null {
+  if (event.type === 'adjust' || event.type === 'setScore') return null;
+  return event.type === 'server' ? event.player : event.side;
+}
 
 export async function insertEvent(matchId: string, event: LiveEvent): Promise<void> {
   await sql().query(
-    `INSERT INTO marcador_eventos (partido_id, orden, tipo, lado, tarjeta, puntos)
+    `INSERT INTO marcador_eventos (partido_id, orden, tipo, lado, tarjeta, puntos, set_numero)
      VALUES ($1, (SELECT coalesce(max(orden), 0) + 1 FROM marcador_eventos WHERE partido_id = $1),
-             $2, $3, $4, $5)`,
+             $2, $3, $4, $5, $6)`,
     [
       matchId,
       EVENT_TYPE[event.type],
-      event.type === 'adjust' ? null : event.side,
+      sideColumn(event),
       event.type === 'card' ? event.card : null,
-      event.type === 'adjust' ? event.points : null,
+      event.type === 'adjust' || event.type === 'setScore' ? event.points : null,
+      event.type === 'setScore' ? event.set : null,
     ],
   );
 }

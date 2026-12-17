@@ -40,7 +40,8 @@ broadcastRouter.put(`${table}/youtube`, controller.setYoutube);
 broadcastRouter.post(`${table}/partidos`, controller.loadMatch);
 broadcastRouter.delete(`${table}/partido`, controller.removeMatch);
 broadcastRouter.post(`${table}/partidos/:matchId/al-aire`, controller.resumeMatch);
-// Who serves first, then each point, correction, card or W.O.; and undoing the last one.
+// Who serves first, then each point, correction, card or W.O. (and, in doubles, who of the pair
+// serves first in a later set); and undoing the last one.
 broadcastRouter.put(`${table}/partido/saque`, controller.setServe);
 broadcastRouter.post(`${table}/partido/eventos`, controller.addEvent);
 broadcastRouter.post(`${table}/partido/siguiente-set`, controller.nextSet);

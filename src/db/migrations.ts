@@ -987,6 +987,42 @@ UPDATE marcadores SET al_aire = (
 );
 `;
 
+/**
+ * Doubles: in each set after the first, the pair due to serve chooses which of the two serves
+ * first (before the set's first point). That event's «lado» is the chosen player (0 or 1).
+ */
+const LIVE_SET_SERVER = `
+ALTER TYPE tipo_evento_vivo ADD VALUE IF NOT EXISTS 'saque';
+`;
+
+/**
+ * A closed set corrected later (touched on the referee's sets table): which set (0 the first)
+ * and its score as it should be («puntos»; no «lado», like a correction of the set played). The
+ * checks that only a correction («ajuste») has points are replaced; the new value can't be
+ * named in this same transaction, so they don't name it: points go without a side, and a
+ * correction is the one with points and no set.
+ */
+const LIVE_SET_FIX = `
+ALTER TYPE tipo_evento_vivo ADD VALUE IF NOT EXISTS 'corregir_set';
+ALTER TABLE marcador_eventos ADD COLUMN set_numero smallint CHECK (set_numero BETWEEN 0 AND 14);
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'marcador_eventos'::regclass AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%ajuste%'
+  LOOP
+    EXECUTE format('ALTER TABLE marcador_eventos DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+END $$;
+ALTER TABLE marcador_eventos
+  ADD CONSTRAINT marcador_eventos_puntos_sin_lado CHECK ((lado IS NULL) = (puntos IS NOT NULL)),
+  ADD CONSTRAINT marcador_eventos_ajuste
+    CHECK ((tipo = 'ajuste') = (puntos IS NOT NULL AND set_numero IS NULL)),
+  ADD CONSTRAINT marcador_eventos_set_con_puntos CHECK (set_numero IS NULL OR puntos IS NOT NULL);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1016,6 +1052,8 @@ export const MIGRATIONS: Migration[] = [
   { version: 22, name: 'todos contra todos', sql: ROUND_ROBIN },
   { version: 23, name: 'aceptación de términos y privacidad', sql: TERMS_ACCEPTED },
   { version: 24, name: 'partido al aire de cada mesa', sql: LIVE_ON_AIR },
+  { version: 25, name: 'quién saca primero en cada set de dobles', sql: LIVE_SET_SERVER },
+  { version: 26, name: 'corregir un set cerrado del marcador', sql: LIVE_SET_FIX },
 ];
 
 /** What the migrations need from the database. */

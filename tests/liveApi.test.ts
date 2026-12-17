@@ -57,6 +57,7 @@ interface Board {
       server: { side: number; player: number } | null;
     };
     timeouts: [string | null, string | null];
+    setOverAt: string | null;
     canUndo: boolean;
   } | null;
 }
@@ -175,6 +176,8 @@ describe('Transmisión: marcador de una mesa', () => {
     assert.equal(view.current?.state.setOver, 0);
     assert.deepEqual(view.current.state.points, [11, 3]);
     assert.deepEqual(view.current.state.setsWon, [0, 0]);
+    // When it was won: the referee's page starts the next set by itself after the break.
+    assert.equal(typeof view.current.setOverAt, 'string');
     // No points until the next set starts.
     assert.equal(
       (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'point', side: 1 })).status,
@@ -187,13 +190,29 @@ describe('Transmisión: marcador de una mesa', () => {
     assert.deepEqual(view.current.state.sets, [[11, 3]]);
     assert.deepEqual(view.current.state.setsWon, [1, 0]);
     assert.deepEqual(view.current.state.points, [0, 0]);
+    assert.equal(view.current.setOverAt, null);
     assert.equal((await nextSet()).status, 409);
+    // Started by itself when another device already did it: nothing changes, no error.
+    const late = await call('POST', `${mesa(1)}/partido/siguiente-set`, { auto: true });
+    assert.equal(late.status, 200);
+    assert.deepEqual(board(late.data).current?.state.setsWon, [1, 0]);
     // Undo puts the set back as it ended; and it closes again.
     view = board((await call('DELETE', `${mesa(1)}/partido/eventos/ultimo`)).data);
     assert.deepEqual(view.current?.state.points, [11, 3]);
     assert.equal(view.current.state.setOver, 0);
     view = board((await nextSet()).data);
     assert.deepEqual(view.current?.state.setsWon, [1, 0]);
+    // The closed set corrected (touched on the sets table): stored, and read back.
+    const fixSet = (points: [number, number]) =>
+      call('POST', `${mesa(1)}/partido/eventos`, { type: 'setScore', set: 0, points });
+    const fixed = await fixSet([11, 8]);
+    assert.equal(fixed.status, 200);
+    assert.deepEqual(board(fixed.data).current?.state.sets, [[11, 8]]);
+    assert.deepEqual(board((await call('PUT', mesa(1))).data).current?.state.sets, [[11, 8]]);
+    assert.equal((await fixSet([11, 10])).status, 409);
+    // Undone, the set is as it was.
+    view = board((await call('DELETE', `${mesa(1)}/partido/eventos/ultimo`)).data);
+    assert.deepEqual(view.current?.state.sets, [[11, 3]]);
   });
 
   it('los nombres se corrigen solo en el marcador', async () => {
@@ -392,8 +411,11 @@ describe('Transmisión: marcador de una mesa', () => {
     view = board(
       (await call('POST', `${mesa(2)}/partido/eventos`, { type: 'adjust', points: [11, 5] })).data,
     );
-    // Counted once the referee ends the match.
+    // Counted once the referee ends the match (by hand: not by itself after the break).
     assert.deepEqual(view.current?.encounterScore, [0, 0]);
+    view = board((await call('POST', `${mesa(2)}/partido/siguiente-set`, { auto: true })).data);
+    assert.equal(view.current?.state.finished, false);
+    assert.equal(view.current.state.setOver, 0);
     view = board((await call('POST', `${mesa(2)}/partido/siguiente-set`)).data);
     assert.equal(view.current?.state.finished, true);
     assert.deepEqual(view.current.encounterScore, [1, 0]);
