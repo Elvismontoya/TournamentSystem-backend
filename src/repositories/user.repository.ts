@@ -74,6 +74,17 @@ export async function saveUser(user: User): Promise<void> {
 }
 
 /**
+ * Records that the account accepted this version of the terms and the privacy policy, now (the
+ * proof of its authorization).
+ */
+export async function recordTermsAccepted(userId: string, version: string): Promise<void> {
+  await sql().query(
+    'UPDATE usuarios SET terminos_version = $2, terminos_aceptados = now() WHERE id = $1',
+    [userId, version],
+  );
+}
+
+/**
  * Creates the fixed accounts (ACCOUNTS) that don't exist yet, by email. One that already exists
  * is left as it is: its organizer may have changed its name or password since (Mi perfil, or a
  * new password by email), and a restart must not bring the old one back. A fixed account's

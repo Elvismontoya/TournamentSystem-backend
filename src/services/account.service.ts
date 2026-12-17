@@ -8,6 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterCommit, keepChanges } from '../db/context.ts';
 import { HttpError } from '../httpError.ts';
+import { TERMS_VERSION } from '../models/legal.ts';
 import type { User } from '../models/user.ts';
 import {
   deleteAccountToken,
@@ -22,6 +23,7 @@ import {
   findUser,
   findUserByEmail,
   hashPassword,
+  recordTermsAccepted,
   saveUser,
 } from '../repositories/user.repository.ts';
 import { startSession, type LoginResult } from './auth.service.ts';
@@ -127,8 +129,23 @@ function sendLater(mail: Mail): void {
  * would let someone else sign up the same email with their own password before its owner
  * confirms it, and then log into the account the owner confirmed. Whoever forgot the password
  * they chose confirms first, then picks a new one (¿Olvidaste tu contraseña?).
+ *
+ * Only with the terms and the privacy policy accepted (the box is ticked by the person, never
+ * beforehand): the version accepted and when are kept, as the proof of the authorization to
+ * process their data (Ley 1581 de 2012).
  */
-export async function register(name: string, email: string, password: string): Promise<void> {
+export async function register(
+  name: string,
+  email: string,
+  password: string,
+  acceptedTerms: boolean,
+): Promise<void> {
+  if (!acceptedTerms) {
+    throw new HttpError(
+      400,
+      'Para crear la cuenta acepta los Términos y condiciones y la Política de privacidad.',
+    );
+  }
   const checkedEmailAddress = checkedEmail(email);
   const account = {
     name: checkedName(name),
@@ -143,6 +160,7 @@ export async function register(name: string, email: string, password: string): P
     );
   }
   const user = existing ?? (await createUser({ ...account, verified: false }));
+  await recordTermsAccepted(user.id, TERMS_VERSION);
   const mail = await verificationMail(user);
   try {
     await sendMail(mail);

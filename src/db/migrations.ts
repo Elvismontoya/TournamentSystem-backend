@@ -963,6 +963,17 @@ ALTER TABLE grupo_integrantes
   ADD CONSTRAINT grupo_integrantes_posicion_check CHECK (posicion BETWEEN 1 AND 20);
 `;
 
+// The proof of the account's authorization (Ley 1581 de 2012, Decreto 1377 de 2013, art. 8):
+// which version of the terms and the privacy policy it accepted on signing up, and when. Null in
+// the accounts made before (and in the fixed ones, which are the platform's own).
+const TERMS_ACCEPTED = `
+ALTER TABLE usuarios
+  ADD COLUMN terminos_version   text CHECK (char_length(terminos_version) BETWEEN 1 AND 20),
+  ADD COLUMN terminos_aceptados timestamptz,
+  ADD CONSTRAINT usuarios_terminos_check
+    CHECK ((terminos_version IS NULL) = (terminos_aceptados IS NULL));
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -990,6 +1001,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 20, name: 'siguiente set en el marcador', sql: LIVE_NEXT_SET },
   { version: 21, name: 'enlace de árbitro de cada mesa', sql: REFEREE_LINKS },
   { version: 22, name: 'todos contra todos', sql: ROUND_ROBIN },
+  { version: 23, name: 'aceptación de términos y privacidad', sql: TERMS_ACCEPTED },
 ];
 
 /** What the migrations need from the database. */

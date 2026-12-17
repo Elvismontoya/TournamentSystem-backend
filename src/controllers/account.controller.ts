@@ -9,7 +9,13 @@ const SENT_IF_EXISTS = 'Si el correo tiene una cuenta, te llegará un enlace en 
 export const register: RequestHandler = async (request, response) => {
   const data = body(request);
   const email = str(data.email, 'email');
-  await account.register(str(data.name, 'name'), email, str(data.password, 'password'));
+  await account.register(
+    str(data.name, 'name'),
+    email,
+    str(data.password, 'password'),
+    // Only a true sent on purpose: the box ticked in the form.
+    data.acceptTerms === true,
+  );
   response
     .status(201)
     .json({ message: `Te enviamos un enlace a ${email.trim()} para confirmar tu correo.` });

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { Database } from '../src/db/database.ts';
+import { TERMS_VERSION } from '../src/models/legal.ts';
 import type { Mail } from '../src/services/mail.service.ts';
 import { startTestApp } from './testApp.ts';
 
@@ -56,7 +57,12 @@ after(async () => {
   await close();
 });
 
-const ANA = { name: '  Ana   Pérez ', email: 'Ana@Club.test', password: 'clave-de-ana' };
+const ANA = {
+  name: '  Ana   Pérez ',
+  email: 'Ana@Club.test',
+  password: 'clave-de-ana',
+  acceptTerms: true,
+};
 
 describe('Cuentas', () => {
   it('crea la cuenta, confirma el correo con el enlace y entra', async () => {
@@ -103,6 +109,45 @@ describe('Cuentas', () => {
     ];
     for (const account of bad) {
       assert.equal((await call('POST', '/cuenta/registro', account)).status, 400);
+    }
+  });
+
+  it('sin aceptar los términos no se crea la cuenta; aceptados, se guarda cuándo y cuáles', async () => {
+    // Its own app: the sign-ups above already used this client's allowance (5 an hour).
+    const own = await startTestApp();
+    const signUp = async (data: unknown) => {
+      const response = await fetch(`${own.api}/cuenta/registro`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      return { status: response.status, data: (await response.json()) as { error?: string } };
+    };
+    try {
+      const sent = outbox.length;
+      const email = 'terminos@club.test';
+      const base = { name: 'Teo', email, password: 'clave-de-teo' };
+      // Missing, false, or anything that isn't true sent on purpose.
+      for (const acceptTerms of [undefined, false, 'true', 1]) {
+        const refused = await signUp({ ...base, acceptTerms });
+        assert.equal(refused.status, 400);
+        assert.match(refused.data.error ?? '', /Términos y condiciones/);
+      }
+      assert.equal(outbox.length, sent);
+
+      assert.equal((await signUp({ ...base, acceptTerms: true })).status, 201);
+      const [row] = await own.db.transaction((sql) =>
+        sql.query<{ version: string; aceptados: boolean }>(
+          `SELECT terminos_version AS version,
+                  terminos_aceptados > now() - interval '1 minute' AS aceptados
+           FROM usuarios WHERE email = $1`,
+          [email],
+        ),
+      );
+      assert.deepEqual(row, { version: TERMS_VERSION, aceptados: true });
+    } finally {
+      await own.stop();
+      await own.db.close();
     }
   });
 
@@ -272,9 +317,14 @@ describe('Seguridad de las cuentas', () => {
   });
 
   it('volver a registrar un correo sin confirmar solo reenvía el enlace', async () => {
-    const BEA = { name: 'Bea', email: 'bea@club.test', password: 'clave-de-bea' };
+    const BEA = {
+      name: 'Bea',
+      email: 'bea@club.test',
+      password: 'clave-de-bea',
+      acceptTerms: true,
+    };
     assert.equal((await post('/cuenta/registro', BEA)).status, 201);
-    const intruder = { name: 'Intrusa <b>Gana</b>', email: BEA.email, password: 'clave-intrusa' };
+    const intruder = { ...BEA, name: 'Intrusa <b>Gana</b>', password: 'clave-intrusa' };
     assert.equal((await post('/cuenta/registro', intruder)).status, 201);
     // The emails carry nothing typed in the form.
     assert.doesNotMatch(outbox.at(-1)?.text ?? '', /Intrusa|Bea/);
@@ -313,7 +363,7 @@ describe('Seguridad de las cuentas', () => {
 
   it('una cuenta fija registrada antes por otro sin confirmar queda con la contraseña fija', async () => {
     const email = 'nueva-fija@club.test';
-    const early = { name: 'Otro', email, password: 'clave-de-otro' };
+    const early = { name: 'Otro', email, password: 'clave-de-otro', acceptTerms: true };
     assert.equal((await post('/cuenta/registro', early)).status, 201);
 
     const before = process.env.ACCOUNTS;
