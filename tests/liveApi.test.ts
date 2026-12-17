@@ -411,12 +411,9 @@ describe('Transmisión: marcador de una mesa', () => {
     view = board(
       (await call('POST', `${mesa(2)}/partido/eventos`, { type: 'adjust', points: [11, 5] })).data,
     );
-    // Counted once the referee ends the match (by hand: not by itself after the break).
+    // Counted once the match ends: by hand, or by itself after the break.
     assert.deepEqual(view.current?.encounterScore, [0, 0]);
     view = board((await call('POST', `${mesa(2)}/partido/siguiente-set`, { auto: true })).data);
-    assert.equal(view.current?.state.finished, false);
-    assert.equal(view.current.state.setOver, 0);
-    view = board((await call('POST', `${mesa(2)}/partido/siguiente-set`)).data);
     assert.equal(view.current?.state.finished, true);
     assert.deepEqual(view.current.encounterScore, [1, 0]);
     view = board((await game([['A2'], ['X2']])).data);

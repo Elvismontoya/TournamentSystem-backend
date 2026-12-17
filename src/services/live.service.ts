@@ -14,7 +14,6 @@ import {
   eventRefusal,
   liveState,
   PENALTY_POINTS,
-  setsToWinOf,
   type LiveEvent,
   type LiveMatchRules,
   type LiveServe,
@@ -739,22 +738,15 @@ export function addEvent(target: Target, event: LiveEvent): Promise<BoardView> {
 /**
  * The next set starts (or the match ends): the finished set, still on the scoreboard as it
  * ended, counts for its winner and the points go back to 0. A 409 while the set is played.
- * `auto`: the referee's page starts it by itself after the break between sets; nothing is done
- * (no 409) if it was already started (by another device), or if that set wins the match (the
- * match is ended only by hand).
+ * `auto`: the referee's page does it by itself after the break (also the set that wins the
+ * match: the match ends); nothing is done (no 409) if it was already done (by another device).
  */
 export function nextSet(target: Target, auto = false): Promise<BoardView> {
   return change(target, async (board, tournament) => {
     const match = await currentMatch(board);
     const events = (await repo.eventsOf([match.id])).get(match.id) ?? [];
     const state = stateOf(match, events);
-    if (
-      auto &&
-      (state.setOver === null ||
-        state.setsWon[state.setOver] + 1 >= setsToWinOf(rulesOf(match).bestOf))
-    ) {
-      return undefined;
-    }
+    if (auto && state.setOver === null) return undefined;
     // Its side is who won the set left on the scoreboard (any side if there is none: refused).
     const event: LiveEvent = { type: 'nextSet', side: state.setOver ?? 0 };
     const refusal = eventRefusal(
