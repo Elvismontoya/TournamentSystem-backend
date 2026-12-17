@@ -75,15 +75,37 @@ export interface BoardView {
   /** Id of the table's YouTube video (its broadcast), or null. */
   youtube: string | null;
   tournament: string;
-  /** The match on air (the last one loaded), or null. */
+  /** The match on air, or null: none (a new table, or its match taken off). */
   current: LiveMatchView | null;
   /** References of the tournament's matches already loaded on this table (the queue skips them). */
   loaded: string[];
+  /**
+   * The table's other matches («Terminados»), the last one played first: only for its staff,
+   * in the answers that change which match is on air (and the whole broadcast's); the rest
+   * leave it out (the list didn't change).
+   */
+  played?: PlayedMatch[];
   /**
    * Only in the answer to a change that decided something of a tournament's match (a set
    * closed, reopened, a W.O.): whether its result was written in the tournament, and why not.
    */
   saved?: SavedResult;
+}
+
+/** A match of the table that is not on air: how it ended (or how it was left). */
+export interface PlayedMatch {
+  id: string;
+  order: number;
+  reference: string | null;
+  competition: string;
+  phase: string;
+  players: [string[], string[]];
+  teams: [string, string] | null;
+  finished: boolean;
+  winner: Side | null;
+  walkover: boolean;
+  /** Its closed sets (each side's points). */
+  sets: [number, number][];
 }
 
 /** Whether the scoreboard's result was written in the tournament's match. */
@@ -284,27 +306,45 @@ function matchView(
   };
 }
 
+/** A match off air, as the table's «Terminados» list shows it. */
+function playedOf(match: repo.LiveMatchRow, events: repo.StoredEvent[]): PlayedMatch {
+  const state = stateOf(match, events);
+  return {
+    id: match.id,
+    order: match.order,
+    reference: match.reference,
+    competition: match.competition,
+    phase: match.phase,
+    players: match.players,
+    teams: match.teams,
+    finished: state.finished,
+    winner: state.winner,
+    walkover: state.walkover,
+    sets: state.sets,
+  };
+}
+
 /**
  * A table's scoreboard as shown. `staff` (its broadcasters, its referee): with the referee link;
- * the public side (overlay, public page) doesn't get it.
+ * the public side (overlay, public page) doesn't get it. `withPlayed`: with the table's other
+ * matches («Terminados»), which take reading all their points.
  */
 async function boardView(
   board: repo.BoardRow,
   tournament: string,
   staff: boolean,
+  withPlayed = false,
 ): Promise<BoardView> {
   const matches = await repo.matchesOf(board.id);
-  const current = matches.at(-1) ?? null;
-  // Events of the match on air and of the earlier matches of its encounter (its score).
+  const current = matches.find((match) => match.id === board.onAir) ?? null;
+  const others = matches.filter((match) => match !== current);
+  // Events of the match on air and of the other matches of its encounter (its score).
   const earlier = current
-    ? matches.filter(
-        (match) =>
-          match !== current && match.encounter !== null && match.encounter === current.encounter,
-      )
+    ? others.filter((match) => match.encounter !== null && match.encounter === current.encounter)
     : [];
   const events = await repo.eventsOf([
     ...(current ? [current.id] : []),
-    ...earlier.map((m) => m.id),
+    ...(withPlayed ? others : earlier).map((m) => m.id),
   ]);
   return {
     table: board.table,
@@ -320,6 +360,11 @@ async function boardView(
         )
       : null,
     loaded: matches.flatMap((match) => (match.reference ? [match.reference] : [])),
+    ...(withPlayed && staff
+      ? {
+          played: [...others].reverse().map((match) => playedOf(match, events.get(match.id) ?? [])),
+        }
+      : {}),
   };
 }
 
@@ -331,7 +376,7 @@ export async function getBroadcast(slug: string, user: User): Promise<BroadcastV
     tournament: tournament.name,
     role: tournament.ownerId === user.id ? 'organizer' : 'broadcaster',
     tables: tournament.tables,
-    boards: await Promise.all(boards.map((board) => boardView(board, tournament.name, true))),
+    boards: await Promise.all(boards.map((board) => boardView(board, tournament.name, true, true))),
   };
 }
 
@@ -382,6 +427,7 @@ function staffOnly(target: Target): void {
 /**
  * Runs a change on a table's scoreboard and answers it as it is afterwards (with whether the
  * tournament's result was written, when the change decided something of its match).
+ * `withPlayed`: the change moves which match is on air, so the answer brings «Terminados».
  */
 async function change(
   target: Target,
@@ -389,13 +435,14 @@ async function change(
     board: repo.BoardRow,
     tournament: repo.LiveTournament,
   ) => Promise<SavedResult | null | undefined>,
+  withPlayed = false,
 ): Promise<BoardView> {
   const { board, tournament } = target;
   const saved = await work(board, tournament);
   afterCommit(() => {
     boardChanged(board.code);
   });
-  const view = await boardView(board, tournament.name, true);
+  const view = await boardView(board, tournament.name, true, withPlayed);
   return saved ? { ...view, saved } : view;
 }
 
@@ -475,7 +522,7 @@ async function eventsNow(match: repo.LiveMatchRow): Promise<repo.StoredEvent[]> 
 
 /** The table's scoreboard (created if it had none). */
 export function openBoard(target: Target): Promise<BoardView> {
-  return change(target, () => Promise.resolve(null));
+  return change(target, () => Promise.resolve(null), true);
 }
 
 function name(value: string, field: string): string {
@@ -495,72 +542,114 @@ function label(value: string, field: string, max = NAME_MAX): string {
 }
 
 /**
- * Loads a match on the table: it goes on air (the one before stays, for the encounter's score).
- * The referee only loads the tournament's matches (the next one of the table's queue).
+ * Loads a match on the table: it goes on air (the one before goes to «Terminados», and still
+ * counts for the encounter's score). The referee only loads the tournament's matches (the next
+ * one of the table's queue).
  */
 export function loadMatch(target: Target, input: LiveMatchInput): Promise<BoardView> {
-  return change(target, async (board, tournament) => {
-    if (target.referee && input.reference === null) {
-      throw new HttpError(403, 'El árbitro solo carga el siguiente partido de la cola de su mesa.');
-    }
-    const [a, b] = input.players;
-    if (a.length < 1 || a.length > 2 || a.length !== b.length) {
-      throw new HttpError(400, 'Cada lado lleva 1 jugador (o 2 en dobles), los dos lados igual.');
-    }
-    const bestOf =
-      input.bestOf ?? (input.stage === 'llaves' ? tournament.knockoutSets : tournament.groupSets);
-    if (!Number.isInteger(bestOf) || bestOf < 1 || bestOf > 9 || bestOf % 2 === 0) {
-      throw new HttpError(400, 'Los sets del partido deben ser 1, 3, 5, 7 o 9.');
-    }
-    const encounter =
-      input.encounter === null ? null : label(input.encounter, 'El encuentro', REFERENCE_MAX);
-    if ((encounter === null || encounter === '') !== (input.teams === null)) {
-      throw new HttpError(400, 'Un partido de equipos lleva su encuentro y los dos equipos.');
-    }
-    await repo.insertMatch(board.id, {
-      reference:
-        input.reference === null
-          ? null
-          : label(input.reference, 'La referencia', REFERENCE_MAX) || null,
-      competition: label(input.competition, 'La competencia'),
-      phase: label(input.phase, 'La fase'),
-      players: [
-        a.map((player) => name(player, 'el nombre de un jugador')),
-        b.map((player) => name(player, 'el nombre de un jugador')),
-      ],
-      delegations: input.delegations
-        ? [
-            label(input.delegations[0], 'La delegación', DELEGATION_MAX),
-            label(input.delegations[1], 'La delegación', DELEGATION_MAX),
-          ]
-        : null,
-      encounter: encounter || null,
-      teams: input.teams
-        ? [
-            name(input.teams[0], 'el nombre del equipo'),
-            name(input.teams[1], 'el nombre del equipo'),
-          ]
-        : null,
-      bestOf,
-      gamePoints: tournament.gamePoints,
-      winMargin: tournament.winMargin,
-    });
-  });
+  return change(
+    target,
+    async (board, tournament) => {
+      if (target.referee && input.reference === null) {
+        throw new HttpError(
+          403,
+          'El árbitro solo carga el siguiente partido de la cola de su mesa.',
+        );
+      }
+      const [a, b] = input.players;
+      if (a.length < 1 || a.length > 2 || a.length !== b.length) {
+        throw new HttpError(400, 'Cada lado lleva 1 jugador (o 2 en dobles), los dos lados igual.');
+      }
+      const bestOf =
+        input.bestOf ?? (input.stage === 'llaves' ? tournament.knockoutSets : tournament.groupSets);
+      if (!Number.isInteger(bestOf) || bestOf < 1 || bestOf > 9 || bestOf % 2 === 0) {
+        throw new HttpError(400, 'Los sets del partido deben ser 1, 3, 5, 7 o 9.');
+      }
+      const encounter =
+        input.encounter === null ? null : label(input.encounter, 'El encuentro', REFERENCE_MAX);
+      if ((encounter === null || encounter === '') !== (input.teams === null)) {
+        throw new HttpError(400, 'Un partido de equipos lleva su encuentro y los dos equipos.');
+      }
+      const id = await repo.insertMatch(board.id, {
+        reference:
+          input.reference === null
+            ? null
+            : label(input.reference, 'La referencia', REFERENCE_MAX) || null,
+        competition: label(input.competition, 'La competencia'),
+        phase: label(input.phase, 'La fase'),
+        players: [
+          a.map((player) => name(player, 'el nombre de un jugador')),
+          b.map((player) => name(player, 'el nombre de un jugador')),
+        ],
+        delegations: input.delegations
+          ? [
+              label(input.delegations[0], 'La delegación', DELEGATION_MAX),
+              label(input.delegations[1], 'La delegación', DELEGATION_MAX),
+            ]
+          : null,
+        encounter: encounter || null,
+        teams: input.teams
+          ? [
+              name(input.teams[0], 'el nombre del equipo'),
+              name(input.teams[1], 'el nombre del equipo'),
+            ]
+          : null,
+        bestOf,
+        gamePoints: tournament.gamePoints,
+        winMargin: tournament.winMargin,
+      });
+      await repo.setOnAir(board.id, id);
+      board.onAir = id;
+    },
+    true,
+  );
 }
 
 /** The match on air, or a 409 if the table has none. */
 async function currentMatch(board: repo.BoardRow): Promise<repo.LiveMatchRow> {
-  const current = (await repo.matchesOf(board.id)).at(-1);
-  if (!current) throw new HttpError(409, 'La mesa no tiene un partido cargado.');
+  const current = (await repo.matchesOf(board.id)).find((match) => match.id === board.onAir);
+  if (!current) throw new HttpError(409, 'La mesa no tiene un partido al aire.');
   return current;
 }
 
-/** Takes the match on air off the table (loaded by mistake): the one before goes back on air. */
+/**
+ * Takes the match on air off the table, which is left with none (no match before comes back):
+ * a finished one goes to the table's «Terminados»; one not finished (loaded by mistake) is
+ * deleted with its scoreboard, and goes back to the queue. What it already wrote in the
+ * tournament stays there.
+ */
 export function removeMatch(target: Target): Promise<BoardView> {
   staffOnly(target);
-  return change(target, async (board) => {
-    await repo.deleteMatch((await currentMatch(board)).id);
-  });
+  return change(
+    target,
+    async (board) => {
+      const match = await currentMatch(board);
+      if (!stateOf(match, await eventsNow(match)).finished) await repo.deleteMatch(match.id);
+      await repo.setOnAir(board.id, null);
+      board.onAir = null;
+    },
+    true,
+  );
+}
+
+/**
+ * Puts one of the table's «Terminados» back on air, to fix its score (the one on air, if any,
+ * goes to «Terminados»). Only the broadcast's team.
+ */
+export function resumeMatch(target: Target, matchId: string): Promise<BoardView> {
+  staffOnly(target);
+  return change(
+    target,
+    async (board) => {
+      const matches = await repo.matchesOf(board.id);
+      if (!matches.some((match) => match.id === matchId)) {
+        throw new HttpError(404, 'Ese partido ya no está en la mesa.');
+      }
+      await repo.setOnAir(board.id, matchId);
+      board.onAir = matchId;
+    },
+    true,
+  );
 }
 
 /**

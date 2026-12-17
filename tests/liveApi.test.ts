@@ -303,7 +303,8 @@ describe('Transmisión: marcador de una mesa', () => {
     assert.ok(categories.every((category) => category.groupStage === null));
   });
 
-  it('a mano y en dobles; quitar el partido vuelve al anterior', async () => {
+  it('a mano y en dobles; quitar el partido deja la mesa sin partido, y el terminado vuelve solo si se pide', async () => {
+    type Played = Board & { played?: { id: string; order: number; finished: boolean }[] };
     const view = board(
       (
         await call('POST', `${mesa(1)}/partidos`, {
@@ -317,12 +318,56 @@ describe('Transmisión: marcador de una mesa', () => {
           bestOf: 3,
         })
       ).data,
-    );
+    ) as Played;
     assert.equal(view.current?.order, 2);
     assert.equal(view.current.rules.doubles, true);
     assert.equal(view.current.rules.bestOf, 3);
-    const back = board((await call('DELETE', `${mesa(1)}/partido`)).data);
+    // The one before (finished by W.O.) is in «Terminados».
+    assert.deepEqual(
+      view.played?.map(({ order, finished }) => ({ order, finished })),
+      [{ order: 1, finished: true }],
+    );
+    // A point doesn't bring the list (it didn't change).
+    const point = board(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'point', side: 0 })).data,
+    ) as Played;
+    assert.equal(point.played, undefined);
+
+    // Taken off (not finished: deleted): the table is left with none; the finished one stays put.
+    const off = board((await call('DELETE', `${mesa(1)}/partido`)).data) as Played;
+    assert.equal(off.current, null);
+    assert.deepEqual(
+      off.played?.map(({ order }) => order),
+      [1],
+    );
+    assert.equal(
+      (await call('POST', `${mesa(1)}/partido/eventos`, { type: 'point', side: 0 })).status,
+      409,
+    );
+    // (the assertion above already says the list is there)
+    const finished = off.played[0]?.id ?? '';
+
+    // Back on air from «Terminados», to fix its score (only the broadcast's team).
+    const back = board(
+      (await call('POST', `${mesa(1)}/partidos/${finished}/al-aire`)).data,
+    ) as Played;
     assert.equal(back.current?.order, 1);
+    assert.deepEqual(back.played, []);
+    assert.equal((await call('POST', `${mesa(1)}/partidos/no-esta/al-aire`)).status, 404);
+    // A finished one taken off goes back to «Terminados» (it isn't deleted).
+    const again = board((await call('DELETE', `${mesa(1)}/partido`)).data) as Played;
+    assert.equal(again.current, null);
+    assert.deepEqual(
+      again.played?.map(({ order }) => order),
+      [1],
+    );
+    // The whole broadcast brings each table's «Terminados» too.
+    const all = await call('GET', `/transmision/${slug}`);
+    const table1 = (all.data.boards as Played[]).find((entry) => entry.table === 1);
+    assert.deepEqual(
+      table1?.played?.map(({ order }) => order),
+      [1],
+    );
     // Sides must match: 1 v 2 is refused.
     assert.equal(
       (await call('POST', `${mesa(1)}/partidos`, { players: [['Ana'], ['Rosa', 'Sol']] })).status,
@@ -603,10 +648,11 @@ describe('Transmisión: árbitro de la mesa (su enlace, sin sesión)', () => {
     assert.equal(removed.status, 200);
     assert.deepEqual(board(removed.data).current?.state.cards, [[], []]);
 
-    // Not the links, the YouTube video, nor taking the match off.
+    // Not the links, the YouTube video, taking the match off nor bringing a finished one back.
     assert.equal((await referee('POST', '/codigo')).status, 404);
     assert.equal((await referee('PUT', '/youtube', { url: null })).status, 404);
     assert.equal((await referee('DELETE', '/partido')).status, 404);
+    assert.equal((await referee('POST', '/partidos/cualquiera/al-aire')).status, 404);
     // The broadcast's team sees what the referee did.
     assert.deepEqual(board((await call('PUT', mesa(2))).data).current?.players, [
       ['J. Pérez'],

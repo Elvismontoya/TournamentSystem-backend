@@ -974,6 +974,19 @@ ALTER TABLE usuarios
     CHECK ((terminos_version IS NULL) = (terminos_aceptados IS NULL));
 `;
 
+/**
+ * The match each table has on air (null: none). It used to be always the last one loaded, so a
+ * match taken off brought back the one before, already finished; now the others are the table's
+ * played matches («Terminados»), and one goes back on air only when asked (to fix its score).
+ */
+const LIVE_ON_AIR = `
+ALTER TABLE marcadores ADD COLUMN al_aire uuid REFERENCES marcador_partidos ON DELETE SET NULL;
+UPDATE marcadores SET al_aire = (
+  SELECT p.id FROM marcador_partidos p WHERE p.marcador_id = marcadores.id
+  ORDER BY p.orden DESC LIMIT 1
+);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1002,6 +1015,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 21, name: 'enlace de árbitro de cada mesa', sql: REFEREE_LINKS },
   { version: 22, name: 'todos contra todos', sql: ROUND_ROBIN },
   { version: 23, name: 'aceptación de términos y privacidad', sql: TERMS_ACCEPTED },
+  { version: 24, name: 'partido al aire de cada mesa', sql: LIVE_ON_AIR },
 ];
 
 /** What the migrations need from the database. */

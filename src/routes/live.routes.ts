@@ -35,9 +35,11 @@ broadcastRouter.post(`${table}/codigo`, controller.renewCode);
 broadcastRouter.post(`${table}/codigo-arbitro`, controller.renewRefereeCode);
 // The table's YouTube broadcast (its link; null takes it away).
 broadcastRouter.put(`${table}/youtube`, controller.setYoutube);
-// The match on air: load the next one, or take it off (loaded by mistake).
+// The match on air: load the next one, or take it off (the table is left with none); and one
+// of the table's «Terminados» back on air (to fix its score).
 broadcastRouter.post(`${table}/partidos`, controller.loadMatch);
 broadcastRouter.delete(`${table}/partido`, controller.removeMatch);
+broadcastRouter.post(`${table}/partidos/:matchId/al-aire`, controller.resumeMatch);
 // Who serves first, then each point, correction, card or W.O.; and undoing the last one.
 broadcastRouter.put(`${table}/partido/saque`, controller.setServe);
 broadcastRouter.post(`${table}/partido/eventos`, controller.addEvent);

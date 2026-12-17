@@ -28,6 +28,8 @@ export interface BoardRow {
   refereeCode: string;
   /** Id of the table's YouTube video (its broadcast), or null. */
   youtube: string | null;
+  /** The match on air (one of the table's), or null: none. */
+  onAir: string | null;
 }
 
 export interface LiveMatchRow {
@@ -186,7 +188,7 @@ export async function broadcastsOf(userId: string): Promise<BroadcastListing[]> 
 /* ---------- Scoreboards ---------- */
 
 const BOARD_COLUMNS = `id, torneo_id AS "tournamentId", mesa AS "table", codigo AS code,
-  codigo_arbitro AS "refereeCode", youtube`;
+  codigo_arbitro AS "refereeCode", youtube, al_aire AS "onAir"`;
 const BOARD = `SELECT ${BOARD_COLUMNS} FROM marcadores`;
 
 export async function boardsOf(tournamentId: string): Promise<BoardRow[]> {
@@ -248,6 +250,11 @@ export async function setBoardYoutube(boardId: string, youtube: string | null): 
   await sql().query('UPDATE marcadores SET youtube = $2 WHERE id = $1', [boardId, youtube]);
 }
 
+/** The match the table puts on air (one of its own), or none. */
+export async function setOnAir(boardId: string, matchId: string | null): Promise<void> {
+  await sql().query('UPDATE marcadores SET al_aire = $2 WHERE id = $1', [boardId, matchId]);
+}
+
 interface MatchDbRow {
   id: string;
   boardId: string;
@@ -292,7 +299,7 @@ function matchOf(row: MatchDbRow): LiveMatchRow {
   };
 }
 
-/** A board's matches, in order (the last one is on air). */
+/** A board's matches, in the order they were loaded (the board says which one is on air). */
 export async function matchesOf(boardId: string): Promise<LiveMatchRow[]> {
   const rows = await sql().query<MatchDbRow>(
     `SELECT id, marcador_id AS "boardId", orden AS "order", referencia AS reference,
@@ -307,13 +314,15 @@ export async function matchesOf(boardId: string): Promise<LiveMatchRow[]> {
   return rows.map(matchOf);
 }
 
-export async function insertMatch(boardId: string, match: NewLiveMatch): Promise<void> {
-  await sql().query(
+/** A new match on the board (its id): after the ones before it. */
+export async function insertMatch(boardId: string, match: NewLiveMatch): Promise<string> {
+  const rows = await sql().query<{ id: string }>(
     `INSERT INTO marcador_partidos
        (marcador_id, orden, referencia, competencia, fase, jugadores_a, jugadores_b,
         encuentro, equipos, mejor_de, puntos_set, margen_set, delegaciones)
      VALUES ($1, (SELECT coalesce(max(orden), 0) + 1 FROM marcador_partidos WHERE marcador_id = $1),
-             $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+             $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     RETURNING id`,
     [
       boardId,
       match.reference,
@@ -329,6 +338,9 @@ export async function insertMatch(boardId: string, match: NewLiveMatch): Promise
       match.delegations,
     ],
   );
+  const row = rows.at(0);
+  if (!row) throw new Error('No se cargó el partido.');
+  return row.id;
 }
 
 /** The names shown on the scoreboard (only the broadcast's: the tournament keeps its own). */

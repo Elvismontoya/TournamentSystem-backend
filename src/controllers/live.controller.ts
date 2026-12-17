@@ -145,6 +145,12 @@ export const removeMatch: RequestHandler = async (request, response) => {
   response.json(await service.removeMatch(await target(request, response)));
 };
 
+export const resumeMatch: RequestHandler = async (request, response) => {
+  const { matchId } = request.params;
+  if (typeof matchId !== 'string') throw new HttpError(400, 'Falta el partido.');
+  response.json(await service.resumeMatch(await target(request, response), matchId));
+};
+
 export const setServe: RequestHandler = async (request, response) => {
   const data = body(request);
   const serve: LiveServe = {
