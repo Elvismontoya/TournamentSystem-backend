@@ -35,8 +35,6 @@ import {
   lineupProblem,
   teamNames,
   teamProblem,
-  teamsFromLabels,
-  type LabeledTeamPlayer,
 } from '../src/domain/teams.ts';
 
 const player = (
@@ -60,7 +58,6 @@ const team = (id: string, members: Player[], name = `Equipo ${id}`): Team => ({
   id,
   modality: 'Equipos',
   category: 'Mayores',
-  label: null,
   name,
   members,
 });
@@ -89,7 +86,6 @@ describe('Participantes: equipos', () => {
       id: 'x',
       modality: 'Dobles',
       category: 'Mayores',
-      label: null,
       members: [player('p1'), player('p2')],
     };
     assert.equal(isPair(pair), true);
@@ -129,74 +125,22 @@ describe('Equipos: quién puede formar uno', () => {
   });
 });
 
-describe('Equipos: formados por la columna TEAM', () => {
-  const row = (
-    name: string,
-    label: string,
-    delegation = 'ANTIOQUIA',
-    gender: Gender = 'M',
-    category = 'Mayores',
-  ): LabeledTeamPlayer<string> => ({ item: name, name, delegation, gender, category, label });
-
-  it('misma delegación, categoría y código forman un equipo', () => {
-    const { teams, warnings } = teamsFromLabels('olimpico', [
-      row('Ana', '101'),
-      row('Beto', '101'),
-      row('Ciro', '101'),
-      row('Dani', '102', 'CALDAS'),
-      row('Eli', '102', 'CALDAS'),
-      row('Fito', '102', 'CALDAS'),
-      row('Gus', '102', 'CALDAS'),
-    ]);
-    assert.deepEqual(warnings, []);
-    assert.deepEqual(
-      teams.map(({ label, members }) => [label, members]),
-      [
-        ['101', ['Ana', 'Beto', 'Ciro']],
-        ['102', ['Dani', 'Eli', 'Fito', 'Gus']],
-      ],
-    );
-  });
-
-  it('un código que no alcanza (o mezcla géneros) no forma equipo: avisa', () => {
-    const { teams, warnings } = teamsFromLabels('olimpico', [
-      row('Ana', '101'),
-      row('Beto', '101'),
-      row('Ciro', '103', 'CALDAS', 'M'),
-      row('Dora', '103', 'CALDAS', 'F'),
-      row('Eva', '103', 'CALDAS', 'F'),
-    ]);
-    assert.deepEqual(teams, []);
-    assert.equal(warnings.length, 2);
-    assert.match(warnings[0] ?? '', /Equipo 101 de ANTIOQUIA \(Mayores: Ana, Beto\).*de 3 a 4/);
-    assert.match(warnings[1] ?? '', /no hay equipos mixtos/);
-  });
-
-  it('en Corbillon bastan 2', () => {
-    const { teams } = teamsFromLabels('corbillon', [row('Ana', '101'), row('Beto', '101')]);
-    assert.equal(teams.length, 1);
-  });
-});
-
 describe('Equipos: nombres', () => {
   it('el de la delegación, numerado si hay más de uno en la competencia', () => {
     const names = teamNames([
-      { id: 'b', label: '102', members: [player('p1', null, 'ANTIOQUIA')] },
-      { id: 'a', label: '101', members: [player('p2', null, 'Antioquia')] },
-      { id: 'c', label: '201', members: [player('p3', null, 'CALDAS')] },
-      {
-        id: 'd',
-        label: null,
-        members: [player('p4', null, 'CALDAS'), player('p5', null, 'RISARALDA')],
-      },
-      { id: 'e', label: '9', members: [player('p6', null, 'Independiente')] },
+      // Numbered in the order they were formed.
+      { id: 'b', members: [player('p1', null, 'ANTIOQUIA')] },
+      { id: 'a', members: [player('p2', null, 'Antioquia')] },
+      { id: 'c', members: [player('p3', null, 'CALDAS')] },
+      { id: 'd', members: [player('p4', null, 'CALDAS'), player('p5', null, 'RISARALDA')] },
+      { id: 'e', members: [player('p6', null, 'Independiente')] },
     ]);
     assert.deepEqual(Object.fromEntries(names), {
-      a: 'Antioquia',
-      b: 'ANTIOQUIA 2',
+      b: 'ANTIOQUIA',
+      a: 'Antioquia 2',
       c: 'CALDAS',
       d: 'CALDAS / RISARALDA',
-      e: 'Equipo 9',
+      e: 'Equipo',
     });
   });
 });

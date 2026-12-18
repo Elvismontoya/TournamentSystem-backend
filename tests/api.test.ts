@@ -120,14 +120,17 @@ describe('API del torneo', () => {
 
   it('un cuerpo de más de 5 MB se rechaza con 413 y un mensaje claro', async () => {
     // About 8 MB of JSON.
-    const rows = Array.from({ length: 100_000 }, (_, index) => ({
-      NOMBRE: `Jugador con un nombre bastante largo ${String(index)}`,
-      LIGA: 'Liga de prueba',
+    const players = Array.from({ length: 100_000 }, (_, index) => ({
+      name: `Jugador con un nombre bastante largo ${String(index)}`,
+      league: 'Liga de prueba',
     }));
-    const response = await fetch(`${base}/participantes/importar`, {
+    const response = await fetch(`${base}/participantes/planilla`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: auth },
-      body: JSON.stringify({ rows, dryRun: true }),
+      body: JSON.stringify({
+        files: [{ name: 'grande.xlsx', players, entries: [] }],
+        dryRun: true,
+      }),
     });
     assert.equal(response.status, 413);
     const { error } = (await response.json()) as { error: string };
@@ -181,46 +184,47 @@ describe('API del torneo', () => {
     assert.equal(noDelegation.data.error, 'Escribe la liga, delegación o club del jugador.');
   });
 
-  it('importar: vista previa con errores por línea, luego importa', async () => {
-    const preview = await call('POST', '/participantes/importar', {
-      text: 'Nombre, Delegación, Ranking, Género\nAna Gómez, Club Sur, 1700, M\nMal, X, abc, M',
-      dryRun: true,
+  it('planilla: cada problema dice dónde está, luego importa sin repetir a nadie', async () => {
+    const player = (ref: number, name: string, league: string, ranking: number | null) => ({
+      ref,
+      row: ref + 1,
+      document: null,
+      name,
+      league,
+      code: null,
+      gender: 'M',
+      ranking,
+      category: 'Mayores',
     });
-    // "Mal, X, abc" is the 3rd row (the header counts as row 1).
-    assert.deepEqual(preview.data.errors, ['Fila 3: el ranking «abc» no es un número.']);
-
-    const rejected = await call('POST', '/participantes/importar', { text: 'Mal, X, abc' });
+    const entry = (ref: number) => ({
+      competition: 'Mayores · Masculino',
+      refs: [ref],
+      where: `fila ${String(ref)}`,
+    });
+    const wrong = { name: 'mal.xlsx', players: [player(1, 'Mal', 'X', -5)], entries: [entry(1)] };
+    const preview = await call('POST', '/participantes/planilla', { files: [wrong], dryRun: true });
+    assert.deepEqual(preview.data.errors, [
+      'Jugadores, fila 2: el ranking es un número entero (0 o más).',
+    ]);
+    const rejected = await call('POST', '/participantes/planilla', { files: [wrong] });
     assert.equal(rejected.status, 400);
     assert.equal(rejected.data.details?.length, 1);
 
-    const imported = await call('POST', '/participantes/importar', {
-      text: 'Nombre, Delegación, Ranking, Género\nAna Gómez, Club Sur, 1700, M\nPedro Lara; Liga Este; ; M',
-    });
+    const file = {
+      name: 'sur.xlsx',
+      players: [
+        player(1, 'Ana Gómez', 'Club Sur', 1700),
+        player(2, 'Pedro Lara', 'Liga Este', null),
+      ],
+      entries: [entry(1), entry(2)],
+    };
+    const imported = await call('POST', '/participantes/planilla', { files: [file] });
     assert.equal(imported.status, 201);
     assert.equal((imported.data.view as View).players.length, 19);
-  });
-
-  it('importar sobre inscritos: no duplica y los Nr. ocupados siguen después del último', async () => {
-    // Registered: Nr. 1 to 19 (Ana Gómez among them).
-    const preview = await call('POST', '/participantes/importar', {
-      text: 'Nr, Nombre, Delegación, Género\n7, Nuevo Uno, Club Sur, M\n50, Nuevo Dos, Club Sur, M\n, Nuevo Tres, Club Sur, M\n3, ana gomez, Club Sur, M',
-      dryRun: true,
-    });
-    assert.deepEqual(preview.data.errors, []);
-    // Ana Gómez is already registered: not added again.
-    assert.equal(preview.data.skippedExisting, 1);
-    // Nr. 7 is taken: the next after the highest (50, kept from the file); no Nr.: the next one.
-    assert.deepEqual(
-      (preview.data.players as { name: string; bib: number }[]).map(({ name, bib }) => [name, bib]),
-      [
-        ['Nuevo Uno', 51],
-        ['Nuevo Dos', 50],
-        ['Nuevo Tres', 52],
-      ],
-    );
-    assert.deepEqual(preview.data.notices, [
-      'Nuevo Uno: el Nr. 7 ya es de Carlos Silva; se le asigna el Nr. 51.',
-    ]);
+    // The same file again: nobody is added (same name and category).
+    const again = await call('POST', '/participantes/planilla', { files: [file], dryRun: true });
+    assert.equal(again.data.added, 0);
+    assert.equal(again.data.existing, 2);
   });
 
   it('vista previa y sorteo de grupos', async () => {
@@ -805,215 +809,6 @@ describe('Crear torneo', () => {
     assert.equal(unknown.status, 404);
   });
 
-  it('al importar, cada categoría del archivo se asigna a una del torneo (o no se importa)', async () => {
-    const id = '/copa-sub-13-nandu-2';
-    const rows = [
-      ['NUMBER', 'NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG'],
-      ['1', 'Gabi', 'AMAGÁ', 'F', 'X', 'PREJUVENIL'],
-      ['2', 'Hugo', 'ANDES', 'M', 'X', 'JUVENIL'],
-      ['3', 'Iris', 'JERICÓ', 'F', 'X', 'SUB11'],
-    ];
-    const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
-    // "SUB11" is "U11" and PREJUVENIL "U13", both the tournament's; JUVENIL is "U15",
-    // which it doesn't have: it still needs a decision.
-    assert.equal((preview.data.errors as string[]).length, 1);
-    const imported = await request('POST', `${id}/participantes/importar`, {
-      rows,
-      categoryMap: { U15: null },
-    });
-    assert.equal(imported.status, 201);
-    const players = (imported.data.view as { players: { name: string; category: string }[] })
-      .players;
-    assert.deepEqual(players.map((player) => `${player.name}: ${player.category}`).toSorted(), [
-      'Gabi: U13',
-      'Iris: U11',
-    ]);
-  });
-
-  it('al importar, las X de SUB 11, SUB 13… inscriben al jugador en esas categorías también', async () => {
-    const id = '/copa-sub-13-nandu-2';
-    const rows = [
-      ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13', 'SUB 15'],
-      ['Jose Ruiz', 'ANDES', 'M', 'X', 'SUB11', 'X', 'X', 'X'],
-    ];
-    const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
-    // U15 isn't one of the tournament's categories: that X is ignored, with a notice.
-    assert.deepEqual(preview.data.errors, []);
-    assert.deepEqual(preview.data.notices, [
-      'U15: no es categoría de este torneo; esas X no se tienen en cuenta.',
-    ]);
-    const imported = await request('POST', `${id}/participantes/importar`, { rows });
-    assert.equal(imported.status, 201);
-    const view = imported.data.view as {
-      players: { name: string; category: string; categories: string[] }[];
-      categories: { name: string; registered: number }[];
-    };
-    const jose = view.players.find((player) => player.name === 'Jose Ruiz');
-    assert.ok(jose);
-    assert.equal(jose.category, 'U11');
-    assert.deepEqual(jose.categories, ['U11', 'U13']);
-    // He plays in both competitions (the tournament is mixed): one more in each.
-    const before = preview.data as { players: unknown[] };
-    assert.equal(before.players.length, 1);
-    const names = (key: string) =>
-      (imported.data.view as { categories: { name: string; registered: number }[] }).categories
-        .filter((competition) => competition.name === key)
-        .map((competition) => competition.registered);
-    assert.deepEqual(names('U11 · Mixto'), [2]);
-    assert.deepEqual(names('U13 · Mixto'), [2]);
-  });
-
-  it('al importar, la X en una categoría menor a la propia no inscribe al jugador ahí', async () => {
-    const id = '/copa-sub-13-nandu-2';
-    const rows = [
-      ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13'],
-      // PREJUVENIL is U13: the X under SUB 11 is playing down.
-      ['Tomás Vélez', 'ANDES', 'M', 'X', 'PREJUVENIL', 'X', 'X'],
-    ];
-    const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
-    assert.deepEqual(preview.data.errors, []);
-    assert.deepEqual(preview.data.notices, [
-      '1 jugador marcado con X en una categoría menor a la suya: no se inscribe ahí (se juega en la categoría propia o en una mayor).',
-    ]);
-    const players = preview.data.players as { category: string; categories: string[] }[];
-    assert.deepEqual(
-      players.map(({ category, categories }) => [category, categories]),
-      [['U13', ['U13']]],
-    );
-  });
-
-  it('al volver a subir el archivo, a los ya inscritos se les suman las categorías nuevas', async () => {
-    const id = '/copa-sub-13-nandu-2';
-    // Iris (U11) was imported with no other category; now she also has an X in SUB 13.
-    const rows = [
-      ['NOMBRE', 'LIGA', 'GENERO', 'IND', 'CATEG', 'SUB 11', 'SUB 13'],
-      ['Iris', 'JERICÓ', 'F', 'X', 'SUB11', 'X', 'X'],
-      // Already with both: nothing new.
-      ['Jose Ruiz', 'ANDES', 'M', 'X', 'SUB11', 'X', 'X'],
-    ];
-    const preview = await request('POST', `${id}/participantes/importar`, { rows, dryRun: true });
-    assert.deepEqual(preview.data.players, []);
-    assert.equal(preview.data.skippedExisting, 1);
-    assert.deepEqual(
-      (preview.data.updates as { name: string; add: string[] }[]).map(({ name, add }) => [
-        name,
-        add,
-      ]),
-      [['Iris', ['U13']]],
-    );
-    const imported = await request('POST', `${id}/participantes/importar`, { rows });
-    assert.equal(imported.status, 201);
-    const players = (imported.data.view as { players: { name: string; categories: string[] }[] })
-      .players;
-    assert.deepEqual(players.find((player) => player.name === 'Iris')?.categories, ['U11', 'U13']);
-    // Nothing new at all: nothing to import.
-    const again = await request('POST', `${id}/participantes/importar`, { rows });
-    assert.equal(again.status, 400);
-  });
-
-  it('al importar, un código de liga no válido se reemplaza por el que escriba el organizador (o queda sin código)', async () => {
-    const id = '/copa-sub-13-nandu-2';
-    // 22 letters: longer than a code (up to 20).
-    const long = 'MUNICIPIODEANGELOPOLIS';
-    const rows = [
-      ['NOMBRE', 'LIGA', 'CODIGO', 'GENERO', 'IND', 'CATEG'],
-      ['Lina Mora', 'ANGELÓPOLIS', long, 'F', 'X', 'SUB11'],
-      ['Sara Mora', 'ANGELÓPOLIS', long, 'F', 'X', 'SUB11'],
-    ];
-    const url = `${id}/participantes/importar`;
-    const preview = await request('POST', url, { rows, dryRun: true });
-    assert.deepEqual(preview.data.errors, []);
-    assert.deepEqual(preview.data.badCodes, [{ code: long, count: 2, replacement: null }]);
-    assert.deepEqual(preview.data.notices, [
-      `«${long}»: el código de liga es de hasta 20 letras o números; escribe uno en su lugar o se importa sin código (la liga conserva su nombre).`,
-    ]);
-    // A code written that isn't valid either blocks the import.
-    const wrong = await request('POST', url, {
-      rows,
-      dryRun: true,
-      codeMap: { [long]: 'ANGEL POLIS' },
-    });
-    assert.deepEqual(wrong.data.errors, [
-      `«ANGEL POLIS» (en lugar de «${long}»): el código de liga es de hasta 20 letras o números.`,
-    ]);
-    const imported = await request('POST', url, { rows, codeMap: { [long]: 'ang' } });
-    assert.equal(imported.status, 201);
-    const players = (
-      imported.data.view as {
-        players: { name: string; delegation: string; delegationCode: string | null }[];
-      }
-    ).players.filter((player) => player.name.endsWith('Mora'));
-    assert.deepEqual(
-      players.map((player) => `${player.delegation} ${String(player.delegationCode)}`),
-      ['ANGELÓPOLIS ANG', 'ANGELÓPOLIS ANG'],
-    );
-  });
-
-  it('al importar, las ligas escritas de otra forma se unen en una (leagueMap)', async () => {
-    const url = '/copa-sub-13-nandu-2/participantes/importar';
-    const rows = [
-      ['NOMBRE', 'LIGA', 'CODIGO', 'GENERO', 'IND', 'CATEG'],
-      ['Ada Ruiz', 'El Carmen de Viboral', '', 'F', 'X', 'SUB11'],
-      ['Bea Ruiz', 'Carmen de viboral', 'CDV', 'F', 'X', 'SUB11'],
-      ['Cata Ruiz', 'Angelopolis FC', '', 'F', 'X', 'SUB11'],
-    ];
-    // The preview suggests the ones alike (the registered ANGELÓPOLIS too); nothing is joined.
-    const preview = await request('POST', url, { rows, dryRun: true });
-    const leagues = preview.data.leagues as {
-      name: string;
-      target: string | null;
-      similar: string[];
-    }[];
-    assert.deepEqual(
-      leagues.map(({ name, target, similar }) => [name, target, similar]),
-      [
-        ['Angelopolis FC', null, ['ANGELÓPOLIS']],
-        ['Carmen de viboral', null, ['El Carmen de Viboral']],
-        ['El Carmen de Viboral', null, ['Carmen de viboral']],
-      ],
-    );
-    assert.ok((preview.data.registeredLeagues as string[]).includes('ANGELÓPOLIS'));
-
-    // Two leagues joined into each other can't be.
-    const loop = await request('POST', url, {
-      rows,
-      dryRun: true,
-      leagueMap: {
-        'Carmen de viboral': 'El Carmen de Viboral',
-        'el carmen de viboral': 'Carmen de Viboral',
-      },
-    });
-    assert.equal(loop.status, 400);
-
-    const leagueMap = {
-      'Carmen de viboral': 'El Carmen de Viboral',
-      'Angelopolis FC': 'ANGELÓPOLIS',
-    };
-    const joined = await request('POST', url, { rows, dryRun: true, leagueMap });
-    assert.deepEqual(
-      (joined.data.leagues as { target: string | null }[]).map(({ target }) => target),
-      ['ANGELÓPOLIS', 'El Carmen de Viboral', null],
-    );
-    const imported = await request('POST', url, { rows, leagueMap });
-    assert.equal(imported.status, 201);
-    const players = (
-      imported.data.view as {
-        players: { name: string; delegation: string; delegationCode: string | null }[];
-      }
-    ).players.filter((player) => player.name.endsWith('Ruiz') && player.name !== 'Jose Ruiz');
-    // The league that gets others keeps one code for all: the registered one, or the file's.
-    assert.deepEqual(
-      players.map(
-        (player) => `${player.name}: ${player.delegation} ${String(player.delegationCode)}`,
-      ),
-      [
-        'Ada Ruiz: El Carmen de Viboral CDV',
-        'Bea Ruiz: El Carmen de Viboral CDV',
-        'Cata Ruiz: ANGELÓPOLIS ANG',
-      ],
-    );
-  });
-
   it('con un grupo único no hay llaves: la tabla del grupo es el resultado final', async () => {
     const id = '/copa-sub-13-nandu';
     // U11 has a single group of 3 (match 0 already 3-1): play the other two.
@@ -1538,22 +1333,57 @@ describe('Crear torneo', () => {
       ],
     );
 
-    const header = ['NUMBER', 'NOMBRE', 'LIGA', 'GÉNERO', 'IND', 'CATEG', 'LIBRE'];
-    // A woman only in Mayores has no division in a men's tournament.
-    const apart = await request('POST', `${id}/participantes/importar`, {
-      rows: [header, ['1', 'Sofía', 'Club', 'F', 'X', 'Mayores', '']],
+    const player = (ref: number, name: string, gender: string, category: string) => ({
+      ref,
+      row: ref + 1,
+      document: null,
+      name,
+      league: 'Club',
+      code: null,
+      gender,
+      ranking: null,
+      category,
+    });
+    const entry = (competition: string, ref: number) => ({
+      competition,
+      refs: [ref],
+      where: competition,
+    });
+    const url = `${id}/participantes/planilla`;
+    // A woman in Mayores has no division in a men's tournament.
+    const apart = await request('POST', url, {
+      files: [
+        {
+          name: 'club.xlsx',
+          players: [player(1, 'Sofía', 'F', 'Mayores')],
+          entries: [entry('Mayores · Masculino', 1)],
+        },
+      ],
       dryRun: true,
     });
-    assert.deepEqual(apart.data.errors, ['Sofía: el torneo no tiene rama femenino.']);
+    assert.deepEqual(apart.data.errors, [
+      'Mayores · Masculino: Sofía no juega Mayores · Masculino (revisa su género).',
+    ]);
 
-    const imported = await request('POST', `${id}/participantes/importar`, {
-      rows: [
-        header,
-        ['1', 'Pedro', 'Club', 'M', 'X', 'Mayores', 'X'],
-        // Her own category is Libre: she plays with the men.
-        ['2', 'Ana', 'Club', 'F', 'X', 'LIBRE', ''],
-        // A U11 may sign up for Libre (playing up, as in Mayores).
-        ['3', 'Tomás', 'Club', 'M', 'X', 'U11', 'X'],
+    const imported = await request('POST', url, {
+      files: [
+        {
+          name: 'club.xlsx',
+          players: [
+            player(1, 'Pedro', 'M', 'Mayores'),
+            // Her own category is Libre: she plays with the men.
+            player(2, 'Ana', 'F', 'Libre'),
+            // A U11 may sign up for Libre (playing up, as in Mayores).
+            player(3, 'Tomás', 'M', 'U11'),
+          ],
+          entries: [
+            entry('Mayores · Masculino', 1),
+            entry('Libre · Mixto', 1),
+            entry('Libre · Mixto', 2),
+            entry('U11 · Masculino', 3),
+            entry('Libre · Mixto', 3),
+          ],
+        },
       ],
     });
     assert.equal(imported.status, 201);
@@ -1917,14 +1747,26 @@ describe('Topes por cuenta', () => {
 
   it('un torneo admite hasta 3000 participantes', async () => {
     const created = (await (await create('Torneo grande')).json()) as { id: string };
-    const lines = Array.from({ length: 3001 }, (_, index) => `Jugador ${String(index)}, Club, M`);
-    const response = await fetch(`${tournaments()}/${created.id}/participantes/importar`, {
+    const refs = Array.from({ length: 3001 }, (_, index) => index + 1);
+    const file = {
+      name: 'grande.xlsx',
+      players: refs.map((ref) => ({
+        ref,
+        row: ref + 1,
+        name: `Jugador ${String(ref)}`,
+        league: 'Club',
+        gender: 'M',
+      })),
+      entries: refs.map((ref) => ({ competition: 'U13 · Mixto', refs: [ref], where: 'fila' })),
+    };
+    const response = await fetch(`${tournaments()}/${created.id}/participantes/planilla`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: other },
-      body: JSON.stringify({ text: `Nombre, Delegación, Género\n${lines.join('\n')}` }),
+      body: JSON.stringify({ files: [file] }),
     });
     assert.equal(response.status, 400);
-    assert.match(((await response.json()) as Json).error ?? '', /hasta 3000 participantes/);
+    const { details } = (await response.json()) as { details?: string[] };
+    assert.match((details ?? []).join(' '), /hasta 3000 participantes/);
   });
 
   it('una cuenta tiene hasta 200 torneos', async () => {

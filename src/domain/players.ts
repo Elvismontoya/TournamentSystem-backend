@@ -1,22 +1,15 @@
 // Players and registration rules: ranking order, free registration numbers (Nr.),
-// modalities and doubles/team codes, and the pairs of doubles (who plays a competition is a
+// modalities, and the pairs of doubles (who plays a competition is a
 // participant: a player or a pair). Pure functions: no UI, no database, no HTTP.
 
 export type Gender = 'F' | 'M';
 
 /**
- * What each player plays. Doubles, mixed doubles and teams hold a code shared by the
- * partners/teammates ("DF1", "DX2", "201"), as in the federation's spreadsheets; null = doesn't
- * play it.
+ * What each player plays on their own: Individual (or not: only doubles or teams). Their pairs
+ * and team are the tournament's pairs and teams.
  */
 export interface PlayerModalities {
   individual: boolean;
-  /** Doubles (men's or women's) pair code. */
-  doubles: string | null;
-  /** Mixed doubles pair code. */
-  mixed: string | null;
-  /** Team code. */
-  team: string | null;
 }
 
 export interface Player {
@@ -79,8 +72,6 @@ export interface Pair {
   id: string;
   modality: PairModality;
   category: string;
-  /** Its label in the federation's list ("DM1", "DX2"); null when made by hand. */
-  label: string | null;
   members: [Player, Player];
 }
 
@@ -95,8 +86,6 @@ export interface Team {
   id: string;
   modality: typeof TEAM_MODALITY;
   category: string;
-  /** Its code in the federation's list (column TEAM, "102"); null when made by hand. */
-  label: string | null;
   /** "ANTIOQUIA", or "ANTIOQUIA 2" when the delegation has more than one in its competition. */
   name: string;
   members: Player[];
@@ -169,9 +158,6 @@ export function withOwnCategory(
 /** Only individual play (the default for players added by hand). */
 export const INDIVIDUAL_ONLY: PlayerModalities = {
   individual: true,
-  doubles: null,
-  mixed: null,
-  team: null,
 };
 
 /** Players who play the individual event (the only one the draw handles for now). */

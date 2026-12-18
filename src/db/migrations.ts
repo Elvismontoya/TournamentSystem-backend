@@ -1071,6 +1071,20 @@ const REFEREE_LINK_OFF = `
 ALTER TABLE marcadores ALTER COLUMN codigo_arbitro DROP NOT NULL;
 `;
 
+/**
+ * The labels of the federation's old spreadsheet are gone (pairs and teams come from the
+ * leagues' registration files or are made by hand): each player's doubles, mixed doubles and
+ * team codes, and the label of each pair and team.
+ */
+const NO_LABELS = `
+ALTER TABLE inscripciones
+  DROP COLUMN pareja_dobles,
+  DROP COLUMN pareja_mixtos,
+  DROP COLUMN equipo;
+ALTER TABLE parejas DROP COLUMN etiqueta;
+ALTER TABLE equipos DROP COLUMN etiqueta;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1105,6 +1119,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 27, name: 'parejas en varias categorías', sql: PAIRS_PER_CATEGORY },
   { version: 28, name: 'documento de cada jugador', sql: PLAYER_DOCUMENT },
   { version: 29, name: 'desactivar el enlace de árbitro', sql: REFEREE_LINK_OFF },
+  { version: 30, name: 'sin etiquetas de parejas y equipos', sql: NO_LABELS },
 ];
 
 /** What the migrations need from the database. */

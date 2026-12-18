@@ -1,10 +1,9 @@
 // Teams (Equipos): the systems an encounter between two teams is played with, who can make a
-// team, the teams a federation's list forms by itself (column TEAM: players of the same
-// delegation, category and code), their names, and who plays each match of an encounter from
-// the lineup the captains hand in. Pure functions: no UI, no database, no HTTP.
+// team, their names, and who plays each match of an encounter from the lineup the captains
+// hand in. Pure functions: no UI, no database, no HTTP.
 
 import type { TeamLineup } from './groupStage.ts';
-import { delegationsOfPlayers, nameKey, type Gender, type Player } from './players.ts';
+import { delegationsOfPlayers, nameKey, type Player } from './players.ts';
 
 /**
  * How an encounter is played (5 matches; the first team to win 3 wins it):
@@ -67,87 +66,25 @@ export function teamProblem(system: TeamSystem, members: TeamPlayer[]): string |
   return null;
 }
 
-/** A team code as stored: trimmed, uppercase and without spaces; null if empty. */
-export function teamLabelOf(text: string | null | undefined): string | null {
-  const label = (text ?? '').replace(/\s+/g, '').toLocaleUpperCase('es');
-  return label === '' ? null : label;
-}
-
-/** A player of the list with a team code (`item` is whatever the caller needs back). */
-export interface LabeledTeamPlayer<T> {
-  item: T;
-  name: string;
-  delegation: string;
-  gender: Gender | null;
-  /** Own category (the one of the list). */
-  category: string;
-  label: string;
-}
-
-/** A team formed by its code. */
-export interface LabeledTeam<T> {
-  category: string;
-  label: string;
-  members: T[];
-}
-
-/**
- * The teams the codes form: the players of the same delegation, own category and code. A code
- * whose players can't be a team (too few or too many for the system, or men and women
- * together) forms none, and is told in `warnings` (it never blocks an import): that team is
- * made by hand.
- */
-export function teamsFromLabels<T>(
-  system: TeamSystem,
-  players: LabeledTeamPlayer<T>[],
-): { teams: LabeledTeam<T>[]; warnings: string[] } {
-  const groups = new Map<string, LabeledTeamPlayer<T>[]>();
-  for (const player of players) {
-    const key = `${nameKey(player.delegation)}|${player.category}|${player.label}`;
-    groups.set(key, [...(groups.get(key) ?? []), player]);
-  }
-  const teams: LabeledTeam<T>[] = [];
-  const warnings: string[] = [];
-  for (const group of groups.values()) {
-    const first = group.at(0);
-    if (!first) continue;
-    const problem = teamProblem(system, group);
-    if (problem) {
-      const names = group.map((player) => player.name).join(', ');
-      warnings.push(
-        `Equipo ${first.label} de ${first.delegation || 'sin delegación'} (${first.category}: ${names}): ${problem}; no se forma el equipo.`,
-      );
-      continue;
-    }
-    teams.push({
-      category: first.category,
-      label: first.label,
-      members: group.map((player) => player.item),
-    });
-  }
-  return { teams, warnings };
-}
-
 /* ---------- Names ---------- */
 
 /** What naming needs of a team. */
 export interface NamedTeam {
   id: string;
-  label: string | null;
   members: Player[];
 }
 
 /**
  * The name of each team of one competition (by id): its delegation ("ANTIOQUIA"; two
  * delegations "ANTIOQUIA / CALDAS"), numbered when a delegation has more than one there
- * ("ANTIOQUIA", "ANTIOQUIA 2"…, in order of their codes). No delegation: "Equipo" and its
- * code.
+ * ("ANTIOQUIA", "ANTIOQUIA 2"…, as they were formed: the registration file's EQUIPO 1,
+ * EQUIPO 2). No delegation: "Equipo".
  */
 export function teamNames(teams: NamedTeam[]): Map<string, string> {
   const base = (team: NamedTeam) => {
     const delegations = delegationsOfPlayers(team.members);
     if (delegations.length > 0) return delegations.map(({ name }) => name).join(' / ');
-    return team.label === null ? 'Equipo' : `Equipo ${team.label}`;
+    return 'Equipo';
   };
   const byBase = new Map<string, NamedTeam[]>();
   for (const team of teams) {
@@ -156,12 +93,8 @@ export function teamNames(teams: NamedTeam[]): Map<string, string> {
   }
   const names = new Map<string, string>();
   for (const same of byBase.values()) {
-    const ordered = same.toSorted(
-      (a, b) =>
-        (a.label ?? '￿').localeCompare(b.label ?? '￿', 'es', { numeric: true }) ||
-        a.id.localeCompare(b.id),
-    );
-    ordered.forEach((team, index) => {
+    // In the order they were formed.
+    same.forEach((team, index) => {
       names.set(team.id, index === 0 ? base(team) : `${base(team)} ${String(index + 1)}`);
     });
   }

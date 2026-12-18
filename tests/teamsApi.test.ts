@@ -1,5 +1,5 @@
-// Teams (Equipos) through the API: formed from the federation's codes (column TEAM) on import,
-// by hand, changed and dissolved; their groups; and each encounter, with the lineup and doubles
+// Teams (Equipos) through the API: formed by the leagues' registration files or by hand,
+// changed and dissolved; their groups; and each encounter, with the lineup and doubles
 // the captains hand in and its five matches, kept in the database. Run with: npm test
 
 import assert from 'node:assert/strict';
@@ -44,13 +44,12 @@ async function request(method: string, path: string, data?: unknown) {
 interface PlayerData {
   id: string;
   name: string;
-  modalities: { individual: boolean; team: string | null };
+  modalities: { individual: boolean };
 }
 interface TeamData {
   id: string;
   name: string;
   category: string;
-  label: string | null;
   members: PlayerData[];
 }
 interface SummaryData {
@@ -145,67 +144,128 @@ const ids = (team: TeamData) => team.members.map((member) => member.id);
 describe('Equipos', () => {
   let view: ViewData;
 
-  it('al importar, la columna TEAM forma los equipos (misma liga, categoría y código)', async () => {
+  it('las planillas de las ligas forman los equipos (nombrados por su liga)', async () => {
     assert.equal((await request('POST', '', settings)).status, 201);
-    const row = (name: string, league: string, gender: string, team: string, ranking: number) => [
-      name,
-      league,
-      gender,
-      team,
-      '',
-      'U15',
-      String(ranking),
-    ];
-    const rows = [
-      ['NOMBRE', 'LIGA', 'GENERO', 'TEAM', 'IND', 'CATEG', 'RANKING'],
-      // A1 plays individual too.
-      ['A1', 'ANTIOQUIA', 'M', '101', 'X', 'U15', '900'],
-      row('A2', 'ANTIOQUIA', 'M', '101', 800),
-      row('A3', 'ANTIOQUIA', 'M', '101', 700),
-      row('A4', 'ANTIOQUIA', 'M', '102', 600),
-      row('A5', 'ANTIOQUIA', 'M', '102', 500),
-      row('A6', 'ANTIOQUIA', 'M', '102', 400),
-      row('C1', 'CALDAS', 'M', '101', 850),
-      row('C2', 'CALDAS', 'M', '101', 750),
-      row('C3', 'CALDAS', 'M', '101', 650),
-      row('C4', 'CALDAS', 'M', '101', 100),
-      row('B1', 'BOGOTÁ', 'M', '101', 300),
-      row('B2', 'BOGOTÁ', 'M', '101', 200),
-      row('B3', 'BOGOTÁ', 'M', '101', 100),
-      row('M1', 'META', 'M', '101', 90),
-      row('M2', 'META', 'M', '101', 80),
-      row('M3', 'META', 'M', '101', 70),
-      row('V1', 'VALLE', 'M', '101', 60),
-      row('V2', 'VALLE', 'M', '101', 50),
-      row('V3', 'VALLE', 'M', '101', 40),
-      // Too few for the Olympic system: no team.
-      row('R1', 'RISARALDA', 'M', '101', 30),
-      row('R2', 'RISARALDA', 'M', '101', 20),
-      // Men and women together: no team.
-      row('F1', 'ANTIOQUIA', 'F', '201', 10),
-      row('F2', 'ANTIOQUIA', 'F', '201', 10),
-      row('F3', 'ANTIOQUIA', 'M', '201', 10),
-    ];
-    const url = `${id}/participantes/importar`;
-    const preview = await request('POST', url, { rows, dryRun: true });
-    assert.deepEqual(preview.data.errors, []);
-    assert.equal((preview.data.teams as unknown[]).length, 6);
-    const notices = preview.data.teamNotices as string[];
-    assert.equal(notices.length, 2);
-    assert.match(notices.join(' '), /RISARALDA.*de 3 a 4 jugadores/);
-    assert.match(notices.join(' '), /no hay equipos mixtos/);
-
-    const imported = await request('POST', url, { rows });
-    assert.equal(imported.status, 201);
-    view = (imported.data as { view: ViewData }).view;
-    // Players of teams only are registered too (without individual).
-    assert.equal(view.players.length, 24);
-    assert.deepEqual(playerNamed(view, 'A2').modalities, {
-      individual: false,
-      doubles: null,
-      mixed: null,
-      team: '101',
+    // One file per league: its players (numbers of that file) and its teams.
+    const league = (name: string, players: [string, number][], teams: number[][]) => ({
+      name: `${name}.xlsx`,
+      players: players.map(([player, ranking], index) => ({
+        ref: index + 1,
+        row: index + 2,
+        document: null,
+        name: player,
+        league: name,
+        code: null,
+        gender: 'M',
+        ranking,
+        category: 'U15',
+      })),
+      entries: teams.map((refs, index) => ({
+        competition: key,
+        refs,
+        where: `equipo ${String(index + 1)}`,
+      })),
     });
+    const antioquia = league(
+      'ANTIOQUIA',
+      [
+        ['A1', 900],
+        ['A2', 800],
+        ['A3', 700],
+        ['A4', 600],
+        ['A5', 500],
+        ['A6', 400],
+      ],
+      [
+        [1, 2, 3],
+        [4, 5, 6],
+      ],
+    );
+    // A1 plays individual too.
+    antioquia.entries.push({ competition: 'U15 · Masculino', refs: [1], where: 'individual' });
+    const files = [
+      antioquia,
+      league(
+        'CALDAS',
+        [
+          ['C1', 850],
+          ['C2', 750],
+          ['C3', 650],
+          ['C4', 100],
+        ],
+        [[1, 2, 3, 4]],
+      ),
+      league(
+        'BOGOTÁ',
+        [
+          ['B1', 300],
+          ['B2', 200],
+          ['B3', 100],
+        ],
+        [[1, 2, 3]],
+      ),
+      league(
+        'META',
+        [
+          ['M1', 90],
+          ['M2', 80],
+          ['M3', 70],
+        ],
+        [[1, 2, 3]],
+      ),
+      league(
+        'VALLE',
+        [
+          ['V1', 60],
+          ['V2', 50],
+          ['V3', 40],
+        ],
+        [[1, 2, 3]],
+      ),
+    ];
+    const url = `${id}/participantes/planilla`;
+    const preview = await request('POST', url, { files, dryRun: true });
+    assert.deepEqual(preview.data.errors, []);
+    assert.equal(preview.data.teams, 6);
+    // Too few for the Olympic system, or men and women together: refused, saying where.
+    const wrong = league(
+      'RISARALDA',
+      [
+        ['R1', 30],
+        ['R2', 20],
+      ],
+      [[1, 2]],
+    );
+    const refused = await request('POST', url, { files: [wrong], dryRun: true });
+    assert.match((refused.data.errors as string[]).join(' '), /equipo 1: .*de 3 a 4 jugadores/);
+
+    const imported = await request('POST', url, { files });
+    assert.equal(imported.status, 201);
+    // Players of teams only are registered too (without individual).
+    let current = (imported.data as { view: ViewData }).view;
+    assert.equal(playerNamed(current, 'A2').modalities.individual, false);
+    assert.equal(playerNamed(current, 'A1').modalities.individual, true);
+    // Players in no team yet, for the teams by hand.
+    for (const [name, gender] of [
+      ['R1', 'M'],
+      ['R2', 'M'],
+      ['F1', 'F'],
+      ['F2', 'F'],
+      ['F3', 'M'],
+    ] as const) {
+      const added = await request('POST', `${id}/participantes`, {
+        name,
+        delegation: name.startsWith('R') ? 'RISARALDA' : 'ANTIOQUIA',
+        gender,
+        category: 'U15',
+        ranking: 10,
+        individual: false,
+      });
+      assert.equal(added.status, 201);
+      current = (added.data as { view: ViewData }).view;
+    }
+    view = current;
+    assert.equal(view.players.length, 24);
     // Named by their delegation, numbered when it has more than one.
     assert.deepEqual(view.teams.map((team) => team.name).toSorted(), [
       'ANTIOQUIA',
@@ -303,10 +363,6 @@ describe('Equipos', () => {
     const removed = await request('DELETE', `${id}/participantes/${playerNamed(view, 'B3').id}`);
     view = removed.data as unknown as ViewData;
     assert.ok(!view.teams.some((entry) => entry.id === bogota.id));
-    // B1 and B2 still have their code 101, but two don't make a team.
-    const formed = await request('POST', `${id}/equipos/desde-etiquetas`);
-    assert.equal(formed.data.formed, 0);
-    assert.match((formed.data.warnings as string[]).join(' '), /BOGOTÁ.*B1, B2/);
     // By hand, with a new player.
     const b4 = await request('POST', `${id}/participantes`, {
       name: 'B4',
@@ -326,7 +382,6 @@ describe('Equipos', () => {
       teamNamed(view, 'BOGOTÁ').members.map((member) => member.name),
       ['B1', 'B2', 'B4'],
     );
-    assert.equal(teamNamed(view, 'BOGOTÁ').label, null);
   });
 
   it('los equipos se sortean en grupos como en individual, y el sistema queda fijo', async () => {
@@ -595,17 +650,22 @@ describe('Equipos', () => {
     const cup = '/copa-femenina';
     const womenKey = 'Equipos · U15 · Femenino';
     const womenStage = `${cup}/categorias/${encodeURIComponent(womenKey)}`;
-    const header = ['NOMBRE', 'LIGA', 'GENERO', 'TEAM', 'IND', 'CATEG', 'RANKING'];
-    const rowsOf = (league: string, prefix: string, ranking: number) =>
-      [1, 2, 3].map((n) => [
-        `${prefix}${String(n)}`,
+    // A league's file: three players and their team.
+    const fileOf = (league: string, prefix: string, ranking: number) => ({
+      name: `${league}.xlsx`,
+      players: [1, 2, 3].map((n) => ({
+        ref: n,
+        row: n + 1,
+        document: null,
+        name: `${prefix}${String(n)}`,
         league,
-        'F',
-        '101',
-        '',
-        'U15',
-        String(ranking - n),
-      ]);
+        code: null,
+        gender: 'F',
+        ranking: ranking - n,
+        category: 'U15',
+      })),
+      entries: [{ competition: womenKey, refs: [1, 2, 3], where: 'equipo 1' }],
+    });
     const womenOf = (data: unknown) => {
       const found = (data as ViewData).categories.find((entry) => entry.name === womenKey);
       assert.ok(found);
@@ -613,8 +673,8 @@ describe('Equipos', () => {
     };
 
     // One team: nobody to play, it is the champion.
-    const one = await request('POST', `${cup}/participantes/importar`, {
-      rows: [header, ...rowsOf('ANTIOQUIA', 'W', 900)],
+    const one = await request('POST', `${cup}/participantes/planilla`, {
+      files: [fileOf('ANTIOQUIA', 'W', 900)],
     });
     assert.equal(one.status, 201);
     const alone = womenOf((one.data as { view: unknown }).view);
@@ -624,8 +684,8 @@ describe('Equipos', () => {
     assert.equal((await request('POST', `${womenStage}/llaves/sorteo`)).status, 409);
 
     // Two teams: no groups, the final directly.
-    const two = await request('POST', `${cup}/participantes/importar`, {
-      rows: [header, ...rowsOf('CALDAS', 'K', 800)],
+    const two = await request('POST', `${cup}/participantes/planilla`, {
+      files: [fileOf('CALDAS', 'K', 800)],
     });
     assert.equal(two.status, 201);
     const pending = womenOf((two.data as { view: unknown }).view);

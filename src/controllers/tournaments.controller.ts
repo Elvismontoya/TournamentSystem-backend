@@ -1,7 +1,6 @@
 // Controllers: read the request, call a service, write the response (no rules here).
 import type { Request, RequestHandler } from 'express';
 import type { BracketSlot } from '../domain/knockout.ts';
-import { textToRows } from '../domain/playerImport.ts';
 import type { Gender } from '../domain/players.ts';
 import { HttpError } from '../httpError.ts';
 import { currentUser } from '../middleware/auth.ts';
@@ -128,7 +127,7 @@ export const addPlayer: RequestHandler = (request, response) => {
     ranking: intOrNull(data.ranking, 'ranking'),
     ...(bib === null ? {} : { bib }),
     ...playerDetails(data),
-    modalities: { individual, doubles: null, mixed: null, team: null },
+    modalities: { individual },
   });
   response.status(201).json(result);
 };
@@ -202,11 +201,6 @@ export const removePair: RequestHandler = (request, response) => {
   response.json(service.removePair(id(request), pairId(request)));
 };
 
-/** Forms the pairs the registered players' DB/DX labels give (those without a pair yet). */
-export const formLabelPairs: RequestHandler = (request, response) => {
-  response.json(service.formLabelPairs(id(request)));
-};
-
 const teamId = (request: Request) => textParam(request, 'teamId');
 
 /**
@@ -235,40 +229,6 @@ export const updateTeam: RequestHandler = (request, response) => {
 
 export const removeTeam: RequestHandler = (request, response) => {
   response.json(service.removeTeam(id(request), teamId(request)));
-};
-
-/** Forms the teams the registered players' TEAM codes give (those in no team yet). */
-export const formLabelTeams: RequestHandler = (request, response) => {
-  response.json(service.formLabelTeams(id(request)));
-};
-
-/** Rows of the spreadsheet: a list of rows, each a list of cell texts. */
-function rowsOf(value: unknown): string[][] {
-  if (
-    !Array.isArray(value) ||
-    !value.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'))
-  ) {
-    throw new HttpError(400, '«rows» debe ser una lista de filas (listas de textos).');
-  }
-  return value;
-}
-
-/**
- * Imports players from a spreadsheet: { rows } (cells of the first sheet, read by the
- * frontend) or { text } (a pasted list). With { dryRun: true } it only reads them and
- * returns what would be imported, with every problem found.
- */
-export const importPlayers: RequestHandler = (request, response) => {
-  const data = body(request);
-  const rows = data.rows === undefined ? textToRows(str(data.text, 'text')) : rowsOf(data.rows);
-  const map = categoryMapOf(data.categoryMap);
-  const codes = codeMapOf(data.codeMap);
-  const leagues = leagueMapOf(data.leagueMap);
-  if (data.dryRun === true) {
-    response.json(service.previewImport(id(request), rows, map, codes, leagues));
-    return;
-  }
-  response.status(201).json(service.importPlayers(id(request), rows, map, codes, leagues));
 };
 
 /** Most files, players and rows one request may send (far above a national open). */
@@ -332,51 +292,6 @@ export const importSheets: RequestHandler = (request, response) => {
   const result = service.importSheets(id(request), sheetFilesOf(data.files), dryRun);
   response.status(dryRun ? 200 : 201).json(result);
 };
-
-/** { "Carmen de viboral": "El Carmen de Viboral" } — league of the file → the league it is. */
-function leagueMapOf(value: unknown): service.LeagueMap {
-  if (value === undefined || value === null) return {};
-  if (
-    typeof value !== 'object' ||
-    Array.isArray(value) ||
-    !Object.values(value).every((league) => typeof league === 'string')
-  ) {
-    throw new HttpError(400, '«leagueMap» debe ser un objeto { liga del archivo: liga }.');
-  }
-  return value;
-}
-
-/** { "ANGELÓPOLIS": "ANG" } — invalid code of the file → the code written for it. */
-function codeMapOf(value: unknown): service.CodeMap {
-  if (value === undefined || value === null) return {};
-  if (
-    typeof value !== 'object' ||
-    Array.isArray(value) ||
-    !Object.values(value).every((code) => typeof code === 'string')
-  ) {
-    throw new HttpError(400, '«codeMap» debe ser un objeto { código del archivo: código }.');
-  }
-  return value;
-}
-
-/** { "JUVENIL": "U19", "PREJUVENIL": null } — file category → tournament category or null. */
-function categoryMapOf(value: unknown): service.CategoryMap {
-  if (value === undefined || value === null) return {};
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new HttpError(
-      400,
-      '«categoryMap» debe ser un objeto { categoría del archivo: categoría }.',
-    );
-  }
-  const map: service.CategoryMap = {};
-  for (const [from, to] of Object.entries(value as Record<string, unknown>)) {
-    if (to !== null && typeof to !== 'string') {
-      throw new HttpError(400, '«categoryMap»: cada valor debe ser una categoría o null.');
-    }
-    map[from] = to;
-  }
-  return map;
-}
 
 export const previewGroupDraw: RequestHandler = (request, response) => {
   const size = Number(request.query.tamano);

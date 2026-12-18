@@ -32,9 +32,7 @@ import {
   type KnockoutDraw,
 } from '../src/domain/knockout.ts';
 import { DEFAULT_RULES } from '../src/domain/groupStage.ts';
-import { leaguesLookAlike } from '../src/domain/leagueNames.ts';
-import { pairGenderProblem, pairsFromLabels, type LabeledPlayer } from '../src/domain/pairs.ts';
-import { categoryName, readPlayerRows, textToRows } from '../src/domain/playerImport.ts';
+import { pairGenderProblem } from '../src/domain/pairs.ts';
 import {
   delegationCodeConflict,
   delegationCodeOf,
@@ -741,7 +739,6 @@ describe('parejas', () => {
     id,
     modality: 'Dobles',
     category: 'U15',
-    label: null,
     members: [a, b],
   });
 
@@ -839,40 +836,6 @@ describe('parejas', () => {
     assert.match(pairGenderProblem('Dobles mixtos', woman, woman) ?? '', /un hombre y una mujer/);
     assert.match(pairGenderProblem('Dobles', man, { name: 'Sin', gender: null }) ?? '', /Sin/);
   });
-
-  it('las etiquetas forman parejas por delegación, categoría y etiqueta', () => {
-    const entry = (
-      name: string,
-      delegation: string,
-      category: string,
-      label: string,
-      gender: 'F' | 'M' = 'M',
-    ): LabeledPlayer<string> => ({ item: name, name, delegation, gender, category, label });
-    const { pairs, warnings } = pairsFromLabels('Dobles', [
-      entry('A', 'JERICÓ', 'U13', 'DM1'),
-      entry('B', 'Jericó', 'U13', 'DM1'), // same delegation, written another way
-      entry('C', 'JERICÓ', 'U13', 'DM2'), // alone in U13…
-      entry('D', 'JERICÓ', 'U15', 'DM2'), // …and its label alone in U15
-      entry('E', 'AMAGÁ', 'U13', 'DM1'),
-      entry('F', 'AMAGÁ', 'U13', 'DM1'),
-      entry('G', 'AMAGÁ', 'U13', 'DM1'), // three with one label
-      entry('H', 'VENECIA', 'U13', 'DM1'),
-      entry('I', 'VENECIA', 'U13', 'DM1', 'F'), // a man and a woman
-      entry('J', 'URRAO', 'U13', 'DF1'),
-      entry('K', 'URRAO', 'U13', 'DF1'), // two men with a women's label
-    ]);
-    assert.deepEqual(pairs, [
-      { category: 'U13', label: 'DM1', members: ['A', 'B'] },
-      { category: 'U13', label: 'DF1', members: ['J', 'K'] },
-    ]);
-    assert.deepEqual(warnings, [
-      'DM2 de JERICÓ (U13): C no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en U15 (D): si juegan juntos, arma la pareja a mano.',
-      'DM2 de JERICÓ (U15): D no tiene pareja en su categoría. Hay otro DM2 de JERICÓ en U13 (C): si juegan juntos, arma la pareja a mano.',
-      'DM1 de AMAGÁ (U13): 3 jugadores con la misma etiqueta (E, F, G); arma las parejas a mano.',
-      'DM1 de VENECIA (U13): en dobles juegan dos hombres o dos mujeres (un hombre y una mujer juegan dobles mixtos); no se forma la pareja.',
-      'DF1 de URRAO (U13): la etiqueta es de dobles femenino, pero J y K son hombres; se forma la pareja igual.',
-    ]);
-  });
 });
 
 describe('inscripción', () => {
@@ -890,351 +853,20 @@ describe('inscripción', () => {
     );
   });
 
-  it('la plantilla: CATEGORÍA PROPIA DEL JUGADOR y una X en las otras categorías', () => {
-    const { players, errors } = readPlayerRows([
-      [
-        'NOMBRE',
-        'LIGA',
-        'GÉNERO',
-        'IND',
-        'CATEGORÍA PROPIA DEL JUGADOR',
-        'U19',
-        'MAYORES',
-        'LIBRE',
-      ],
-      ['Sara', 'Club', 'F', 'X', 'U15', 'X', '', 'X'],
-      ['Martín', 'Club', 'M', 'X', 'Mayores', '', '', ''],
-    ]);
-    assert.deepEqual(errors, []);
-    assert.deepEqual(
-      players.map((entry) => [entry.name, entry.category, entry.categories]),
-      [
-        ['Sara', 'U15', ['U15', 'U19', 'Libre']],
-        ['Martín', 'Mayores', undefined],
-      ],
+  it('un código de liga es de una sola liga, y una liga tiene un solo código', () => {
+    const registered = [{ delegation: 'Antioquia', delegationCode: 'ANT' }];
+    assert.equal(delegationCodeOf(' ant '), 'ANT');
+    assert.equal(delegationCodeOf(''), null);
+    assert.equal(delegationCodeConflict(registered, 'ANTIOQUIA', 'ANT'), null);
+    assert.equal(delegationCodeConflict(registered, 'Bogotá', 'BOG'), null);
+    assert.equal(delegationCodeConflict(registered, 'Antioquia', null), null);
+    assert.equal(
+      delegationCodeConflict(registered, 'Bogotá', 'ANT'),
+      'el código ANT ya es de Antioquia',
     );
-  });
-
-  it('una lista sin encabezado se lee como nombre, delegación, ranking (individual)', () => {
-    const { players, errors } = readPlayerRows(
-      textToRows('Ana Gómez, Club Sur, 1700\nPedro Lara; Liga Este\n\nMal Ranking, X, abc'),
+    assert.equal(
+      delegationCodeConflict(registered, 'antioquia', 'ANQ'),
+      'Antioquia ya tiene el código ANT',
     );
-    assert.deepEqual(
-      players.map((entry) => [entry.name, entry.delegation, entry.ranking]),
-      [
-        ['Ana Gómez', 'Club Sur', 1700],
-        ['Pedro Lara', 'Liga Este', null],
-      ],
-    );
-    assert.deepEqual(players[0]?.modalities, INDIVIDUAL_ONLY);
-    assert.deepEqual(errors, ['Fila 4: el ranking «abc» no es un número.']);
-  });
-
-  describe('planilla de la federación', () => {
-    // Same columns as the federation's spreadsheet (title row above the headers).
-    const rows = [
-      ['INSCRIPCIONES'],
-      [
-        'NUMBER',
-        'ID',
-        'NOMBRE',
-        'LIGA',
-        'CÓDIGO',
-        'GÉNERO',
-        'RK_POINTS',
-        'RK_POSITION',
-        'TEAM',
-        'FECH NAC',
-        'Remarks',
-        'IND',
-        'DB',
-        'DX',
-        'CATEG',
-      ],
-      [
-        '1',
-        '',
-        'Vanesa Mazo',
-        'AMAGÁ',
-        'AMAGÁ',
-        'F',
-        '1500',
-        '3',
-        '',
-        '',
-        '',
-        'X',
-        '',
-        'DX1',
-        'SUB19',
-      ],
-      [
-        '3',
-        '',
-        'Ana Sofia Montoya',
-        'JARDÍN',
-        'JARDÍN',
-        'F',
-        '',
-        '',
-        '201',
-        '',
-        '',
-        'x',
-        'DF1',
-        '',
-        'U15',
-      ],
-      [
-        '8',
-        '',
-        'Martín Puerta',
-        '',
-        'AMAGÁ',
-        'M',
-        '',
-        '',
-        '102',
-        '',
-        '',
-        'X',
-        'DM1',
-        'DX1',
-        'JUVENIL',
-      ],
-      // Mixed doubles only (no X in IND): read, without individual.
-      [
-        '42',
-        '',
-        'Daniela Uribe',
-        'AMAGÁ',
-        'AMAGÁ',
-        'F',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        'DX1',
-        'SUB19',
-      ],
-      ['9', '', 'Santiago Tirado', 'AMAGÁ', 'AMAGÁ', 'X', '', '', '', '', '', 'X', '', '', 'SUB19'],
-      // A team only (TEAM, no IND, DB nor DX): read, with its team code.
-      ['10', '', 'Luis Mesa', 'AMAGÁ', 'AMAGÁ', 'M', '', '', '201', '', '', '', '', '', 'SUB19'],
-      // Nothing at all: skipped, not an error.
-      ['11', '', 'Pedro Gil', 'AMAGÁ', 'AMAGÁ', 'M', '', '', '', '', '', '', '', '', 'SUB19'],
-    ];
-
-    it('lee por encabezado individual, dobles (DB), mixtos (DX) y equipos (TEAM); el resto se omite', () => {
-      const { players, errors, skipped } = readPlayerRows(rows);
-      assert.equal(skipped, 1);
-      assert.deepEqual(errors, ['Fila 7: el género «X» debe ser F o M.']);
-      assert.deepEqual(
-        players.map((entry) => [entry.bib, entry.name, entry.delegation, entry.gender]),
-        [
-          [1, 'Vanesa Mazo', 'AMAGÁ', 'F'],
-          [3, 'Ana Sofia Montoya', 'JARDÍN', 'F'],
-          // Empty league: the code is used.
-          [8, 'Martín Puerta', 'AMAGÁ', 'M'],
-          [42, 'Daniela Uribe', 'AMAGÁ', 'F'],
-          [10, 'Luis Mesa', 'AMAGÁ', 'M'],
-        ],
-      );
-      // CÓDIGO is the delegation code (uppercase).
-      assert.deepEqual(
-        players.map((entry) => entry.delegationCode),
-        ['AMAGÁ', 'JARDÍN', 'AMAGÁ', 'AMAGÁ', 'AMAGÁ'],
-      );
-      // RK_POINTS is the ranking; DB and DX are the pair labels, TEAM the team code.
-      assert.equal(players[0]?.ranking, 1500);
-      assert.deepEqual(players[2]?.modalities, {
-        individual: true,
-        doubles: 'DM1',
-        mixed: 'DX1',
-        team: '102',
-      });
-      assert.deepEqual(players[3]?.modalities, {
-        individual: false,
-        doubles: null,
-        mixed: 'DX1',
-        team: null,
-      });
-      assert.deepEqual(players[4]?.modalities, {
-        individual: false,
-        doubles: null,
-        mixed: null,
-        team: '201',
-      });
-      // JUVENIL in CATEG is U15 (PREJUVENIL, U13).
-      assert.deepEqual(
-        players.map((entry) => entry.category),
-        ['U19', 'U15', 'U15', 'U19', 'U19'],
-      );
-    });
-    it('un código de liga es de una sola liga, y una liga tiene un solo código', () => {
-      const registered = [{ delegation: 'Antioquia', delegationCode: 'ANT' }];
-      assert.equal(delegationCodeOf(' ant '), 'ANT');
-      assert.equal(delegationCodeOf(''), null);
-      assert.equal(delegationCodeConflict(registered, 'ANTIOQUIA', 'ANT'), null);
-      assert.equal(delegationCodeConflict(registered, 'Bogotá', 'BOG'), null);
-      assert.equal(delegationCodeConflict(registered, 'Antioquia', null), null);
-      assert.equal(
-        delegationCodeConflict(registered, 'Bogotá', 'ANT'),
-        'el código ANT ya es de Antioquia',
-      );
-      assert.equal(
-        delegationCodeConflict(registered, 'antioquia', 'ANQ'),
-        'Antioquia ya tiene el código ANT',
-      );
-    });
-    it('normaliza las categorías conocidas', () => {
-      assert.equal(categoryName('SUB-11'), 'U11');
-      assert.equal(categoryName('Sub 19'), 'U19');
-      assert.equal(categoryName('U-13'), 'U13');
-      assert.equal(categoryName('u15'), 'U15');
-      assert.equal(categoryName('JUVENIL'), 'U15');
-      // Libre (integrado) is its own category: men and women together, unlike Mayores.
-      assert.equal(categoryName('Libre'), 'Libre');
-      assert.equal(categoryName('LIBRE INTEGRADO'), 'Libre');
-      assert.equal(categoryName('Abierto Integrado'), 'Libre');
-      assert.equal(categoryName('MAYORES'), 'Mayores');
-      assert.equal(categoryName(' '), null);
-    });
-  });
-
-  it('sugiere como la misma liga los nombres que se parecen', () => {
-    const alike: [string, string][] = [
-      ['El Carmen de Viboral', 'Carmen de viboral'],
-      ['CARMEN', 'El Carmen de Viboral'],
-      ['Retiro', 'CLUB DE TENIS DE MESA EL RETIRO'],
-      ['Indere, La Estrella', 'Indere la estrella'],
-      ['Sord@s ANTIOQUIA', 'Sordos Antioquía'],
-      ['Tenis de mesa Ríonegro', 'Club de tenis de mesa de Rionegro'],
-    ];
-    for (const [a, b] of alike) assert.ok(leaguesLookAlike(a, b), `${a} ~ ${b}`);
-    const different: [string, string][] = [
-      ['Esparta', 'Envigado'],
-      ['UdeA', 'Universidad de Antioquia'],
-      ['Academia T.T Antioquia', 'Sordos Antioquia'],
-      ['Club', 'Club Medellín'],
-    ];
-    for (const [a, b] of different) assert.ok(!leaguesLookAlike(a, b), `${a} ≠ ${b}`);
-  });
-
-  describe('listado de los clubes (NOMBRE Y APELLIDO, U11 … LIBRE)', () => {
-    const header = [
-      'NUMBER',
-      'SIEMBRAS',
-      'NOMBRE Y APELLIDO',
-      'DELEGACION',
-      'CÓDIGO',
-      'GÉNERO',
-      'RK_POINTS',
-      'TEAM',
-      'U11',
-      'U13',
-      'U15',
-      'U19',
-      'LIBRE',
-      'EQUI',
-      'NOMBRE',
-      'CAT',
-    ];
-    const row = (...cells: string[]) =>
-      [...cells, ...Array<string>(header.length).fill('')].slice(0, header.length);
-    const rows = [
-      header,
-      row(
-        '1',
-        '1',
-        'Celeste Cardona Diaz',
-        'CLUB GUANE',
-        'CLUB GUANE',
-        'Femenino',
-        '',
-        '',
-        'Sub 11',
-      ),
-      row(
-        '3',
-        '3',
-        'Sara Chamorro',
-        'El carmen de viboral',
-        'El carmen de viboral',
-        'Femenino',
-        '',
-        '',
-        '',
-        'Sub 13',
-        'X',
-      ),
-      row(
-        '11',
-        '11',
-        'Ana María Isaza',
-        'Esparta',
-        'ESP',
-        'Femenino',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        'Abierto Integrado',
-      ),
-      // A 0 is "not signed up"; a row signed up for nothing plays nothing.
-      row(
-        '12',
-        '12',
-        'Luis Sin Categoría',
-        'Esparta',
-        'Esparta',
-        'Masculino',
-        '',
-        '',
-        '0',
-        '0',
-        '',
-        '0',
-      ),
-      // Numbered but still empty, blank, and the legend at the bottom.
-      row('168'),
-      row('', '', ' ', '', '', '', '', '', '0', '0'),
-      row('X', '', 'BYE', 'BYE', 'BYE'),
-      row('Z', '', 'Z', 'Z', 'Z'),
-      row('x', '', '', '', '', '', '', '', '', '', '', '', '', '', 'BYE'),
-      row('nx', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Will not play XD'),
-    ];
-
-    it('lee el nombre completo, las categorías escritas con su nombre y omite lo que no es un jugador', () => {
-      const { players, errors, skipped } = readPlayerRows(rows);
-      assert.deepEqual(errors, []);
-      // Luis (signed up for nothing) and the «Z» of the legend.
-      assert.equal(skipped, 2);
-      assert.deepEqual(
-        players.map((player) => [player.bib, player.name, player.category, player.categories]),
-        [
-          [1, 'Celeste Cardona Diaz', 'U11', ['U11']],
-          [3, 'Sara Chamorro', 'U13', ['U13', 'U15']],
-          [11, 'Ana María Isaza', 'Libre', ['Libre']],
-        ],
-      );
-      assert.ok(players.every((player) => player.modalities?.individual));
-    });
-
-    it('un código que solo repite el nombre largo de la liga no es código', () => {
-      const { players } = readPlayerRows(rows);
-      assert.deepEqual(
-        players.map((player) => [player.delegation, player.delegationCode]),
-        [
-          ['CLUB GUANE', null],
-          ['El carmen de viboral', null],
-          ['Esparta', 'ESP'],
-        ],
-      );
-    });
   });
 });

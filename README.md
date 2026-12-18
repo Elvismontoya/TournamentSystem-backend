@@ -103,13 +103,11 @@ the `GET`), with everything already computed.
 | ------ | --------------------------------------------------------- | ---------------------------------------------- |
 | GET    | `/`                                                       | —                                              |
 | POST   | `/participantes`                                          | `{ name, delegation?, ranking?, bib? }`        |
-| POST   | `/participantes/importar`                                 | `{ text, dryRun? }` (`dryRun`: read only)      |
+| POST   | `/participantes/planilla`                                 | `{ files, dryRun? }` (`dryRun`: read only)     |
 | POST   | `/parejas`                                                | `{ modality, playerIds: [a, b], category? }`   |
-| POST   | `/parejas/desde-etiquetas`                                | —                                              |
 | PUT    | `/parejas/:pairId`                                        | `{ playerIds: [a, b], category? }`             |
 | DELETE | `/parejas/:pairId`                                        | —                                              |
 | POST   | `/equipos`                                                | `{ playerIds, category? }`                     |
-| POST   | `/equipos/desde-etiquetas`                                | —                                              |
 | PUT    | `/equipos/:teamId`                                        | `{ playerIds, category? }`                     |
 | DELETE | `/equipos/:teamId`                                        | — (not once in its groups)                     |
 | GET    | `/grupos/vista-previa?tamano=4`                           | —                                              |

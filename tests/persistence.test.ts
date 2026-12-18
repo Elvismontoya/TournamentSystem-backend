@@ -494,7 +494,7 @@ describe('Esquema y mantenimiento', () => {
         await migrate(migrationClient(old)),
         [
           3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-          27, 28, 29,
+          27, 28, 29, 30,
         ],
       );
       // Migration 13: the categories are named U11, U13…; Mayores stays.
@@ -556,7 +556,7 @@ describe('Esquema y mantenimiento', () => {
         assert.ok(tournament);
         tournament.settings.modalities = ['Individual', 'Dobles'];
         const players = tournament.players;
-        tournament.pairs = [0, 2, 4, 6].map((first, index): Pair => {
+        tournament.pairs = [0, 2, 4, 6].map((first): Pair => {
           const a = players.at(first);
           const b = players.at(first + 1);
           assert.ok(a && b);
@@ -564,7 +564,6 @@ describe('Esquema y mantenimiento', () => {
             id: randomUUID(),
             modality: 'Dobles',
             category: 'Mayores',
-            label: index === 3 ? null : `DM${String(index + 1)}`,
             members: [a, b],
           };
         });
@@ -595,8 +594,8 @@ describe('Esquema y mantenimiento', () => {
         const tournament = findTournament(slug);
         assert.ok(tournament);
         assert.deepEqual(
-          tournament.pairs.map((pair) => [pair.id, pair.label, pair.members.length]),
-          pairIds.map((id, index) => [id, index === 3 ? null : `DM${String(index + 1)}`, 2]),
+          tournament.pairs.map((pair) => [pair.id, pair.members.length]),
+          pairIds.map((id) => [id, 2]),
         );
         return tournamentView(tournament);
       });

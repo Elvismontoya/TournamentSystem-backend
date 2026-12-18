@@ -346,9 +346,6 @@ function rowsOf(loaded: LoadedTournament, summary: SummaryColumns): Snapshot {
       delegacion_id: key === '' ? null : (delegations.get(key) ?? null),
       categoria_id: player.category === null ? null : categoryId(player.category),
       individual: player.modalities.individual,
-      pareja_dobles: player.modalities.doubles,
-      pareja_mixtos: player.modalities.mixed,
-      equipo: player.modalities.team,
       orden: index,
       documento: player.document ?? null,
     });
@@ -369,7 +366,6 @@ function rowsOf(loaded: LoadedTournament, summary: SummaryColumns): Snapshot {
       torneo_id: torneoId,
       modalidad_id: modalidad,
       categoria_id: categoria,
-      etiqueta: pair.label,
       orden: index,
     });
     pair.members.forEach((member, position) => {
@@ -388,7 +384,6 @@ function rowsOf(loaded: LoadedTournament, summary: SummaryColumns): Snapshot {
       id: team.id,
       torneo_id: torneoId,
       categoria_id: categoryId(team.category),
-      etiqueta: team.label,
       nombre: team.name,
       orden: index,
     });
@@ -787,9 +782,6 @@ interface TournamentData {
     delegacion_id: string | null;
     categoria_id: number | null;
     individual: boolean;
-    pareja_dobles: string | null;
-    pareja_mixtos: string | null;
-    equipo: string | null;
     documento: string | null;
   }[];
   inscripcion_categorias: { inscripcion_id: string; categoria_id: number }[];
@@ -797,10 +789,9 @@ interface TournamentData {
     id: string;
     modalidad_id: number;
     categoria_id: number;
-    etiqueta: string | null;
   }[];
   pareja_integrantes: { pareja_id: string; inscripcion_id: string }[];
-  equipos: { id: string; categoria_id: number; etiqueta: string | null; nombre: string }[];
+  equipos: { id: string; categoria_id: number; nombre: string }[];
   equipo_integrantes: { equipo_id: string; inscripcion_id: string }[];
   grupos: {
     id: string;
@@ -908,7 +899,7 @@ const TOURNAMENT_DATA = `SELECT
   ${list('SELECT id, nombre, clave, codigo FROM delegaciones WHERE torneo_id = $1', 'x.clave')} AS delegaciones,
   ${list(
     `SELECT id, numero, nombre, genero, ranking, delegacion_id, categoria_id, individual,
-            pareja_dobles, pareja_mixtos, equipo, orden, documento
+            orden, documento
      FROM inscripciones WHERE torneo_id = $1`,
     'x.orden',
   )} AS inscripciones,
@@ -917,13 +908,13 @@ const TOURNAMENT_DATA = `SELECT
      JOIN inscripciones i ON i.id = r.inscripcion_id WHERE i.torneo_id = $1`,
     'x.inscripcion_id, x.orden',
   )} AS inscripcion_categorias,
-  ${list('SELECT id, modalidad_id, categoria_id, etiqueta, orden FROM parejas WHERE torneo_id = $1', 'x.orden')} AS parejas,
+  ${list('SELECT id, modalidad_id, categoria_id, orden FROM parejas WHERE torneo_id = $1', 'x.orden')} AS parejas,
   ${list(
     `SELECT r.pareja_id, r.posicion, r.inscripcion_id FROM pareja_integrantes r
      JOIN parejas p ON p.id = r.pareja_id WHERE p.torneo_id = $1`,
     'x.pareja_id, x.posicion',
   )} AS pareja_integrantes,
-  ${list('SELECT id, categoria_id, etiqueta, nombre, orden FROM equipos WHERE torneo_id = $1', 'x.orden')} AS equipos,
+  ${list('SELECT id, categoria_id, nombre, orden FROM equipos WHERE torneo_id = $1', 'x.orden')} AS equipos,
   ${list(
     `SELECT r.equipo_id, r.posicion, r.inscripcion_id FROM equipo_integrantes r
      JOIN equipos e ON e.id = r.equipo_id WHERE e.torneo_id = $1`,
@@ -1037,9 +1028,6 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
       ...(categories.length > 0 ? { categories } : {}),
       modalities: {
         individual: entry.individual,
-        doubles: entry.pareja_dobles,
-        mixed: entry.pareja_mixtos,
-        team: entry.equipo,
       },
       ...(entry.documento === null ? {} : { document: entry.documento }),
     };
@@ -1061,7 +1049,6 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
         id: entry.id,
         modality: pairModality(catalog.modalityName(entry.modalidad_id)),
         category: catalog.categoryName(entry.categoria_id),
-        label: entry.etiqueta,
         members: [first, second],
       },
     ];
@@ -1079,7 +1066,6 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
         id: entry.id,
         modality: TEAM_MODALITY,
         category: catalog.categoryName(entry.categoria_id),
-        label: entry.etiqueta,
         name: entry.nombre,
         members,
       },

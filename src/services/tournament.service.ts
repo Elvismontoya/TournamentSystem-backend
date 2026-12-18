@@ -51,9 +51,7 @@ import {
   storedRoundAt,
   type StoredRound,
 } from '../domain/groupRounds.ts';
-import { leagueSortKey, leaguesLookAlike } from '../domain/leagueNames.ts';
-import { pairGenderProblem, pairsFromLabels, type LabeledPair } from '../domain/pairs.ts';
-import { readPlayerRows } from '../domain/playerImport.ts';
+import { pairGenderProblem } from '../domain/pairs.ts';
 import { withMovedCompetitions } from '../domain/program.ts';
 import {
   categoriesOf,
@@ -76,7 +74,6 @@ import {
   type PairModality,
   type Participant,
   type Player,
-  type PlayerModalities,
   type Team,
 } from '../domain/players.ts';
 import {
@@ -89,9 +86,7 @@ import {
   lineupProblem,
   TEAM_SYSTEM_NAME,
   teamProblem,
-  teamsFromLabels,
   teamSize,
-  type LabeledTeam,
   type TeamSystem,
 } from '../domain/teams.ts';
 import { HttpError } from '../httpError.ts';
@@ -119,7 +114,6 @@ import {
   playsGroupRounds,
   playsRoundRobin,
   ROUND_ROBIN_MAX_PLAYERS,
-  teamDivisions,
   teamRankedOf,
   type Competition,
   MATCH_CARDS,
@@ -1202,527 +1196,6 @@ export function removeAllPlayers(tournamentId: string): TournamentView {
   return save(tournament);
 }
 
-/** Where each category of the file goes: a tournament category, or null (not imported). */
-export type CategoryMap = Partial<Record<string, string | null>>;
-
-/** A category found in the file and where its players go. */
-export interface FileCategory {
-  /** As written in the file ("" when the cell is empty). */
-  name: string;
-  count: number;
-  /** Tournament category its players go to; null = not imported (or not assigned yet). */
-  target: string | null;
-  /** False while it isn't assigned (the import can't go on). */
-  assigned: boolean;
-}
-
-export interface ImportPreview {
-  players: NewPlayer[];
-  errors: string[];
-  /**
-   * Rows that play nothing of this tournament: no X in IND, and no DB/DX label of a modality
-   * it plays.
-   */
-  skipped: number;
-  /** Players of file categories marked "no importar". */
-  skippedByCategory: number;
-  /** Rows of players already registered (same name and category): not added again. */
-  skippedExisting: number;
-  /** Players already registered who get new categories (newly marked with an X). */
-  updates: CategoryUpdate[];
-  /** What the import does on its own, not blocking it (e.g. a Nr. already taken, changed). */
-  notices: string[];
-  fileCategories: FileCategory[];
-  /** League codes of the file that aren't valid codes (too long, spaces…). */
-  badCodes: BadCode[];
-  /** The file's leagues (the ones alike next to each other), and which are one (`leagueMap`). */
-  leagues: FileLeague[];
-  /** Leagues of the registered players that aren't in the file: a file league can be one. */
-  registeredLeagues: string[];
-  /** Pairs of doubles and mixed doubles the labels (DB, DX) form. */
-  pairs: PairPreview[];
-  /**
-   * Labels that don't form a pair (alone, three or more, genders that can't play together…):
-   * they don't block the import, and those pairs can be made by hand.
-   */
-  pairNotices: string[];
-  /** Teams the codes (column TEAM) form. */
-  teams: TeamPreview[];
-  /** Codes that don't form a team (too few or too many players, men and women together…). */
-  teamNotices: string[];
-}
-
-/** A team the import forms. */
-export interface TeamPreview {
-  category: string;
-  label: string;
-  delegation: string;
-  names: string[];
-}
-
-/** A pair the import forms. */
-export interface PairPreview {
-  modality: PairModality;
-  category: string;
-  label: string;
-  names: [string, string];
-}
-
-/** The code the organizer writes for each invalid code of the file (missing = no code). */
-export type CodeMap = Partial<Record<string, string>>;
-
-/**
- * League of the file → the league it really is (another of the file, or a registered one):
- * "Carmen de viboral" → "El Carmen de Viboral". Names compare ignoring case and accents.
- */
-export type LeagueMap = Partial<Record<string, string>>;
-
-/** A league of the file. */
-export interface FileLeague {
-  /** As most of its players have it written ("Esparta", not "ESPARTA"). */
-  name: string;
-  /** Players of the file with it. */
-  count: number;
-  /** The league its players go to (`leagueMap`), or null: it stays as it is. */
-  target: string | null;
-  /** Other leagues (of the file or registered) whose name looks like this one's. */
-  similar: string[];
-}
-
-/** A league code of the file that isn't a valid code. */
-export interface BadCode {
-  /** As in the file. */
-  code: string;
-  /** Players to import with it. */
-  count: number;
-  /** The valid code written for it (`codeMap`), or null: imported without code. */
-  replacement: string | null;
-}
-
-/**
- * A registered player that an import signs up for more: categories, individual, or a doubles
- * or mixed doubles label they didn't have.
- */
-export interface CategoryUpdate {
-  playerId: string;
-  name: string;
-  /** Categories added (the tournament's, not had yet). */
-  add: string[];
-  /** Now plays individual too. */
-  individual?: true;
-  /** Doubles label given (they had none). */
-  doubles?: string;
-  /** Mixed doubles label given (they had none). */
-  mixed?: string;
-  /** Team code given (they had none). */
-  team?: string;
-}
-
-/** The changes of an update on a player's modalities. */
-function updatedModalities(player: Player, update: CategoryUpdate): PlayerModalities {
-  return {
-    ...player.modalities,
-    ...(update.individual ? { individual: true } : {}),
-    ...(update.doubles === undefined ? {} : { doubles: update.doubles }),
-    ...(update.mixed === undefined ? {} : { mixed: update.mixed }),
-    ...(update.team === undefined ? {} : { team: update.team }),
-  };
-}
-
-/**
- * How a spreadsheet would be imported, without importing: the individual players read, the
- * file's categories and where each goes (`categoryMap`; a category with the same name as one
- * of the tournament goes there by itself), every problem (rows that can't be read, a number
- * already taken, a category not assigned…) and how many rows are skipped.
- */
-export function previewImport(
-  tournamentId: string,
-  rows: string[][],
-  categoryMap: CategoryMap = {},
-  codeMap: CodeMap = {},
-  leagueMap: LeagueMap = {},
-): ImportPreview {
-  const tournament = load(tournamentId);
-  const { categories } = tournament.settings;
-  const read = readPlayerRows(rows);
-  const errors = [...read.errors];
-  // The leagues the organizer said are one already have their final name.
-  const leagues = leaguesOfFile(tournament.players, read.players, leagueMap);
-
-  const counts = new Map<string, number>();
-  for (const player of leagues.players) {
-    const name = player.category ?? '';
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  const fileCategories = [...counts].map(([name, count]): FileCategory => {
-    if (Object.hasOwn(categoryMap, name)) {
-      const target = categoryMap[name] ?? null;
-      if (target !== null && !categories.includes(target)) {
-        throw new HttpError(400, `La categoría «${target}» no es de este torneo.`);
-      }
-      return { name, count, target, assigned: true };
-    }
-    // Same name as a tournament category, or no category with a single-category tournament.
-    const only = categories.at(0);
-    if (categories.includes(name)) return { name, count, target: name, assigned: true };
-    if (name === '' && categories.length === 1 && only !== undefined) {
-      return { name, count, target: only, assigned: true };
-    }
-    return { name, count, target: null, assigned: false };
-  });
-  for (const category of fileCategories.filter((entry) => !entry.assigned)) {
-    errors.push(
-      `Elige a qué categoría del torneo van los de «${category.name || 'Sin categoría'}» (o «No importar»).`,
-    );
-  }
-
-  const targetOf = (name: string) =>
-    fileCategories.find((category) => category.name === name)?.target ?? null;
-  const players: NewPlayer[] = [];
-  const notices: string[] = [];
-  let skippedByCategory = 0;
-  let skippedExisting = 0;
-  // Rows that play only modalities the tournament doesn't have.
-  let skippedNothing = 0;
-  // Players with a label of a pair modality the tournament doesn't play, by modality.
-  const unplayedLabels = new Map<PairModality, number>();
-  const plays = (modality: PairModality) => tournament.settings.modalities.includes(modality);
-  const playsTeams = tournament.settings.modalities.includes(TEAM_MODALITY);
-  // Players with a team code when the tournament doesn't play Equipos.
-  let unplayedTeams = 0;
-  // Categories marked in the file that the tournament doesn't have.
-  const ignoredCategories = new Set<string>();
-  // Players marked with an X in a category younger than their own: nobody plays down.
-  const playingDown = new Set<string>();
-  const age = categoryAge(tournament.settings.sport);
-  // Codes in the file that aren't valid codes, by code.
-  const badCodes = new Map<string, BadCode & { written: string | null }>();
-  // Players already registered, by name and category: a list sent again doesn't duplicate them
-  // (but the categories newly marked for them are added).
-  const registered = new Map(
-    tournament.players.map((player) => [
-      `${personKey(player.name)}|${player.category ?? ''}`,
-      player,
-    ]),
-  );
-  const updates: CategoryUpdate[] = [];
-  // Delegations and codes seen so far: the registered players, then the file's rows.
-  const delegations = tournament.players.map(({ delegation, delegationCode }) => ({
-    delegation,
-    delegationCode,
-  }));
-  for (const player of leagues.players) {
-    const target = targetOf(player.category ?? '');
-    if (target === null) {
-      skippedByCategory++;
-      continue;
-    }
-    const modalities = player.modalities ?? { ...INDIVIDUAL_ONLY };
-    for (const modality of PAIR_MODALITIES) {
-      if (labelIn(modality, modalities) !== null && !plays(modality)) {
-        unplayedLabels.set(modality, (unplayedLabels.get(modality) ?? 0) + 1);
-      }
-    }
-    if (modalities.team !== null && !playsTeams) unplayedTeams++;
-    // Only doubles (or teams) of a modality the tournament doesn't play: nothing to play here.
-    const playsHere =
-      modalities.individual ||
-      (playsTeams && modalities.team !== null) ||
-      PAIR_MODALITIES.some((modality) => plays(modality) && labelIn(modality, modalities) !== null);
-    if (!playsHere) {
-      skippedNothing++;
-      continue;
-    }
-    // The categories marked with an X: the tournament's are kept, the others ignored; so are
-    // the ones younger than the player's own (one plays in their own category or an older one).
-    const marked = (player.categories ?? []).filter((name) => {
-      if (!categories.includes(name)) {
-        ignoredCategories.add(name);
-        return false;
-      }
-      if (age(name) < age(target)) {
-        playingDown.add(`${player.name}|${target}`);
-        return false;
-      }
-      return true;
-    });
-    const existing = registered.get(`${personKey(player.name)}|${target}`);
-    if (existing) {
-      // Already registered: not added again, but what the file newly gives them is added
-      // (categories marked, individual, a doubles or mixed label they didn't have).
-      const has = categoriesOf(existing);
-      const update: CategoryUpdate = {
-        playerId: existing.id,
-        name: existing.name,
-        add: marked.filter((name) => !has.includes(name)),
-        ...(modalities.individual && !existing.modalities.individual ? { individual: true } : {}),
-        ...(modalities.doubles !== null && existing.modalities.doubles === null
-          ? { doubles: modalities.doubles }
-          : {}),
-        ...(modalities.mixed !== null && existing.modalities.mixed === null
-          ? { mixed: modalities.mixed }
-          : {}),
-        ...(playsTeams && modalities.team !== null && existing.modalities.team === null
-          ? { team: modalities.team }
-          : {}),
-      };
-      const changes =
-        update.add.length > 0 ||
-        update.individual !== undefined ||
-        update.doubles !== undefined ||
-        update.mixed !== undefined ||
-        update.team !== undefined;
-      if (changes) updates.push(update);
-      else skippedExisting++;
-      continue;
-    }
-    const code = codeFromFile(player.delegationCode ?? null, codeMap, badCodes);
-    players.push({
-      ...player,
-      delegationCode: code,
-      category: target,
-      ...(player.categories === undefined ? {} : { categories: [...new Set([target, ...marked])] }),
-    });
-    const conflict = delegationCodeConflict(delegations, player.delegation, code);
-    if (conflict) errors.push(`${player.name}: ${conflict}.`);
-    else delegations.push({ delegation: player.delegation, delegationCode: code });
-    // Individual needs the player's division (doubles tell it in pairNotices).
-    const problem = modalities.individual
-      ? divisionProblem(tournament.settings, {
-          category: target,
-          categories: marked,
-          gender: player.gender ?? null,
-        })
-      : null;
-    if (problem) errors.push(`${player.name}: ${problem}.`);
-  }
-  reportBadCodes([...badCodes.values()], errors, notices);
-  for (const [modality, count] of unplayedLabels) {
-    notices.unshift(
-      `${String(count)} ${count === 1 ? 'jugador tiene' : 'jugadores tienen'} pareja de ${modality.toLowerCase()} (columna ${modality === 'Dobles' ? 'DB' : 'DX'}), pero el torneo no tiene esa modalidad: esas parejas no se forman.`,
-    );
-  }
-  if (unplayedTeams > 0) {
-    notices.unshift(
-      `${String(unplayedTeams)} ${unplayedTeams === 1 ? 'jugador tiene' : 'jugadores tienen'} código de equipo (columna TEAM), pero el torneo no tiene la modalidad Equipos: esos equipos no se forman.`,
-    );
-  }
-  // The pairs and teams the labels form: among the new players and the registered ones without
-  // a pair (or team) yet (with the labels this file gives them).
-  const sources = [
-    ...tournament.players.map((registered) => {
-      const update = updates.find((candidate) => candidate.playerId === registered.id);
-      return update
-        ? { ...registered, modalities: updatedModalities(registered, update) }
-        : registered;
-    }),
-    ...players.map((entry) => ({
-      name: entry.name,
-      delegation: entry.delegation,
-      gender: entry.gender ?? null,
-      category: entry.category ?? null,
-      modalities: entry.modalities ?? { ...INDIVIDUAL_ONLY },
-    })),
-  ];
-  const formed = labelPairs(tournament, sources);
-  const formedTeams = labelTeams(tournament, sources);
-  if (playingDown.size > 0) {
-    const count = playingDown.size;
-    notices.unshift(
-      `${String(count)} ${count === 1 ? 'jugador marcado' : 'jugadores marcados'} con X en una categoría menor a la suya: no se ${count === 1 ? 'inscribe' : 'inscriben'} ahí (se juega en la categoría propia o en una mayor).`,
-    );
-  }
-  if (ignoredCategories.size > 0) {
-    notices.unshift(
-      `${[...ignoredCategories].join(', ')}: no ${ignoredCategories.size === 1 ? 'es categoría' : 'son categorías'} de este torneo; esas X no se tienen en cuenta.`,
-    );
-  }
-  return {
-    players: withBibs(tournament.players, players, notices),
-    errors,
-    skipped: read.skipped + skippedNothing,
-    skippedByCategory,
-    skippedExisting,
-    updates,
-    notices,
-    fileCategories,
-    badCodes: [...badCodes.values()].map(({ code, count, replacement }) => ({
-      code,
-      count,
-      replacement,
-    })),
-    leagues: leagues.leagues,
-    registeredLeagues: leagues.registered,
-    pairs: formed.pairs.map(({ modality, category, label, members: [a, b] }) => ({
-      modality,
-      category,
-      label,
-      names: [a.name, b.name],
-    })),
-    pairNotices: formed.warnings,
-    teams: formedTeams.teams.map(({ category, label, members }) => ({
-      category,
-      label,
-      delegation: members.at(0)?.delegation ?? '',
-      names: members.map(({ name }) => name),
-    })),
-    teamNotices: formedTeams.warnings,
-  };
-}
-
-/**
- * The file's leagues, and its players with the league the organizer said each one really is
- * (`leagueMap`: "Carmen de viboral" → "El Carmen de Viboral", or a registered league). A league
- * that gets others keeps one code for all its players: the registered players', or the one its
- * own rows bring, or the one the others bring. Names compare ignoring case and accents.
- */
-function leaguesOfFile(
-  registeredPlayers: Player[],
-  players: NewPlayer[],
-  leagueMap: LeagueMap,
-): { players: NewPlayer[]; leagues: FileLeague[]; registered: string[] } {
-  // Each league of the file, written as most of its players have it.
-  const writings = new Map<string, Map<string, number>>();
-  for (const { delegation } of players) {
-    const key = nameKey(delegation);
-    if (key === '') continue;
-    const forms = writings.get(key) ?? new Map<string, number>();
-    forms.set(delegation.trim(), (forms.get(delegation.trim()) ?? 0) + 1);
-    writings.set(key, forms);
-  }
-  const fileNames = new Map(
-    [...writings].map(([key, forms]) => [
-      key,
-      [...forms].reduce((best, form) => (form[1] > best[1] ? form : best))[0],
-    ]),
-  );
-  const counts = new Map(
-    [...writings].map(([key, forms]) => [key, [...forms.values()].reduce((a, b) => a + b, 0)]),
-  );
-  const registeredNames = new Map<string, string>();
-  for (const { delegation } of registeredPlayers) {
-    const key = nameKey(delegation);
-    if (key !== '' && !registeredNames.has(key)) registeredNames.set(key, delegation);
-  }
-  // A registered league keeps its name; the file's are as written.
-  const display = (key: string) => registeredNames.get(key) ?? fileNames.get(key) ?? key;
-
-  const links = new Map<string, string>();
-  for (const [from, to] of Object.entries(leagueMap)) {
-    if (to === undefined) continue;
-    const source = nameKey(from);
-    const target = nameKey(to);
-    // A league no longer in the file (another file chosen): nothing to do.
-    if (!fileNames.has(source) || source === target) continue;
-    if (!fileNames.has(target) && !registeredNames.has(target)) {
-      throw new HttpError(400, `«${to}» no es una liga del archivo ni del torneo.`);
-    }
-    links.set(source, target);
-  }
-  const finalOf = (key: string) => {
-    const seen = new Set([key]);
-    let at = key;
-    for (let next = links.get(at); next !== undefined; next = links.get(at)) {
-      if (seen.has(next)) {
-        throw new HttpError(
-          400,
-          `«${display(key)}» y «${display(next)}» quedan unidas la una en la otra: deja una de las dos como está.`,
-        );
-      }
-      seen.add(next);
-      at = next;
-    }
-    return at;
-  };
-
-  // One code per league that gets others.
-  const merged = new Set([...links.keys()].map(finalOf));
-  const codes = new Map<string, string>();
-  const offer = (key: string, code: string | null | undefined) => {
-    if (merged.has(key) && code && !codes.has(key)) codes.set(key, code);
-  };
-  for (const player of registeredPlayers) offer(nameKey(player.delegation), player.delegationCode);
-  for (const player of players) {
-    const key = nameKey(player.delegation);
-    if (!links.has(key)) offer(key, player.delegationCode);
-  }
-  for (const player of players) {
-    const key = nameKey(player.delegation);
-    if (links.has(key)) offer(finalOf(key), player.delegationCode);
-  }
-
-  const result = players.map((player) => {
-    const key = nameKey(player.delegation);
-    const final = key === '' ? key : finalOf(key);
-    if (!merged.has(final)) return player;
-    return { ...player, delegation: display(final), delegationCode: codes.get(final) ?? null };
-  });
-
-  const registered = [...registeredNames]
-    .filter(([key]) => !fileNames.has(key))
-    .map(([, name]) => name);
-  const allNames = [...fileNames.values(), ...registered];
-  const leagues = [...fileNames]
-    .map(([key, name]): FileLeague => {
-      const final = finalOf(key);
-      return {
-        name,
-        count: counts.get(key) ?? 0,
-        target: final === key ? null : display(final),
-        similar: allNames.filter((other) => other !== name && leaguesLookAlike(name, other)),
-      };
-    })
-    .sort((a, b) => leagueSortKey(a.name).localeCompare(leagueSortKey(b.name)));
-  return {
-    players: result,
-    leagues,
-    registered: registered.toSorted((a, b) => a.localeCompare(b, 'es')),
-  };
-}
-
-/**
- * The code a player of the file gets: the file's when it is a valid code; otherwise the one
- * the organizer wrote for it (`codeMap`), or none. Each invalid one is counted in `badCodes`.
- */
-function codeFromFile(
-  code: string | null,
-  codeMap: CodeMap,
-  badCodes: Map<string, BadCode & { written: string | null }>,
-): string | null {
-  if (code === null || CODE_PATTERN.test(code)) return code;
-  let entry = badCodes.get(code);
-  if (!entry) {
-    const written = delegationCodeOf(codeMap[code]);
-    const valid = written !== null && CODE_PATTERN.test(written);
-    entry = { code, count: 0, replacement: valid ? written : null, written };
-    badCodes.set(code, entry);
-  }
-  entry.count++;
-  return entry.replacement;
-}
-
-/** A code written that isn't valid blocks the import; one left empty is only a notice. */
-function reportBadCodes(
-  badCodes: (BadCode & { written: string | null })[],
-  errors: string[],
-  notices: string[],
-): void {
-  const rule = `el código de liga es de hasta ${String(MAX_CODE_LENGTH)} letras o números`;
-  for (const { code, written, replacement } of badCodes) {
-    if (written !== null && replacement === null) {
-      errors.push(`«${written}» (en lugar de «${code}»): ${rule}.`);
-    }
-  }
-  const empty = badCodes.filter((entry) => entry.written === null).map((entry) => entry.code);
-  if (empty.length > 0) {
-    const listed = empty.map((code) => '«' + code + '»').join(', ');
-    const plural = empty.length === 1 ? '' : 'n';
-    notices.unshift(
-      `${listed}: ${rule}; escribe uno en su lugar o se importa${plural} sin código (la liga conserva su nombre).`,
-    );
-  }
-}
-
 /**
  * How old a category of the sport is, by its place in the catalog (U11 = 0 … Mayores): a
  * category outside it counts as the oldest, so it never blocks anyone. Libre counts as
@@ -1740,66 +1213,6 @@ function categoryAge(sport: string): (category: string) => number {
 /** A person's name to compare: lowercase, without accents nor extra spaces. */
 function personKey(name: string): string {
   return name.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-/**
- * The Nr. of each imported player, so they never clash with the registered ones: the file's
- * Nr. when it's free; otherwise (or with none) the next ones after the highest in use, in the
- * file's order. Each Nr. changed is told in `notices`.
- */
-function withBibs(registered: Player[], players: NewPlayer[], notices: string[]): NewPlayer[] {
-  const owners = new Map(registered.map((player) => [player.bib, player.name]));
-  // The file's free numbers are kept: the new ones go after them too.
-  const kept = players
-    .map((player) => player.bib)
-    .filter((bib): bib is number => bib !== undefined && !owners.has(bib));
-  let next = Math.max(0, ...owners.keys(), ...kept);
-  return players.map((player) => {
-    if (player.bib !== undefined && !owners.has(player.bib)) return player;
-    next++;
-    const owner = player.bib === undefined ? undefined : owners.get(player.bib);
-    if (owner !== undefined && player.bib !== undefined) {
-      notices.push(
-        `${player.name}: el Nr. ${String(player.bib)} ya es de ${owner}; se le asigna el Nr. ${String(next)}.`,
-      );
-    }
-    return { ...player, bib: next };
-  });
-}
-
-export function importPlayers(
-  tournamentId: string,
-  rows: string[][],
-  categoryMap: CategoryMap = {},
-  codeMap: CodeMap = {},
-  leagueMap: LeagueMap = {},
-): { view: TournamentView; added: Player[] } {
-  const tournament = load(tournamentId);
-  const { players, errors, updates } = previewImport(
-    tournamentId,
-    rows,
-    categoryMap,
-    codeMap,
-    leagueMap,
-  );
-  if (errors.length > 0) {
-    throw new HttpError(400, 'Hay problemas por resolver antes de importar.', errors);
-  }
-  if (players.length === 0 && updates.length === 0) {
-    throw new HttpError(400, 'No hay jugadores nuevos ni categorías nuevas para importar.');
-  }
-  // Players already registered: the categories newly marked are added (they wait "sin grupo"
-  // in a competition already drawn, as anyone registered after the draw).
-  for (const update of updates) {
-    const player = requirePlayer(tournament, update.playerId);
-    player.categories = [...new Set([...categoriesOf(player), ...update.add])];
-    player.modalities = updatedModalities(player, update);
-  }
-  const added = players.length > 0 ? register(tournament, players) : [];
-  // The pairs and teams the labels form, as the preview showed them.
-  addLabelPairs(tournament);
-  addLabelTeams(tournament);
-  return { view: save(tournament), added };
 }
 
 /* ---------- Registration sheets (one file per league) ---------- */
@@ -2036,7 +1449,7 @@ function sheetPlayer(
     gender,
     category,
     categories: [],
-    modalities: { individual: false, doubles: null, mixed: null, team: null },
+    modalities: { individual: false },
     ...(document === null ? {} : { document }),
   };
   tournament.players.push(player);
@@ -2072,7 +1485,6 @@ function signUp(
       id: crypto.randomUUID(),
       modality: TEAM_MODALITY,
       category: checkedTeam(tournament, members, undefined, category),
-      label: null,
       name: '',
       members,
     };
@@ -2104,7 +1516,6 @@ function signUp(
     id: crypto.randomUUID(),
     modality,
     category: checkedPair(tournament, modality, [a, b], undefined, category),
-    label: null,
     members: [a, b],
   };
   if (competitionOfPair(tournament.settings, pair)?.key !== competition.key) {
@@ -2168,16 +1579,6 @@ export function importSheets(
 
 /* ---------- Pairs (doubles, mixed doubles) ---------- */
 
-/** What forming pairs needs of a player (one being imported has no id yet). */
-type PairSource = Pick<Player, 'name' | 'delegation' | 'gender' | 'category' | 'modalities'> & {
-  id?: string;
-};
-
-/** A player's label for a pair modality: DB for doubles, DX for mixed doubles. */
-function labelIn(modality: PairModality, modalities: PlayerModalities): string | null {
-  return modality === 'Dobles' ? modalities.doubles : modalities.mixed;
-}
-
 /**
  * The division a pair plays in: Dobles mixtos, always "Mixto"; Dobles, the players' gender's
  * (or "Mixto", if that's the tournament's). Null when the tournament doesn't have it.
@@ -2191,57 +1592,6 @@ function pairDivision(
   if (gender === null) return null;
   const division = gender === 'F' ? 'Femenino' : 'Masculino';
   return settings.divisions.includes(division) ? division : null;
-}
-
-/**
- * The pairs that the labels (DB, DX) form, in each pair modality the tournament plays, among
- * the players not in a pair of it yet (domain/pairs.ts); and why other labels form none.
- */
-function labelPairs<P extends PairSource>(
-  tournament: Tournament,
-  players: P[],
-): { pairs: (LabeledPair<P> & { modality: PairModality })[]; warnings: string[] } {
-  const { settings } = tournament;
-  const pairs: (LabeledPair<P> & { modality: PairModality })[] = [];
-  const warnings: string[] = [];
-  for (const modality of PAIR_MODALITIES) {
-    if (!settings.modalities.includes(modality)) continue;
-    const paired = new Set(
-      tournament.pairs
-        .filter((pair) => pair.modality === modality)
-        .flatMap((pair) => pair.members.map((member) => member.id)),
-    );
-    const labeled = players.flatMap((player) => {
-      const label = labelIn(modality, player.modalities);
-      const category = groupedCategoryOf(player.category);
-      if (label === null || category === null) return [];
-      if (player.id !== undefined && paired.has(player.id)) return [];
-      const { name, delegation, gender } = player;
-      return [{ item: player, name, delegation, gender, category, label }];
-    });
-    const formed = pairsFromLabels(modality, labeled);
-    warnings.push(...formed.warnings);
-    for (const pair of formed.pairs) {
-      const [first] = pair.members;
-      if (pairDivision(settings, modality, first.gender) === null) {
-        warnings.push(
-          `${pair.label} de ${first.delegation} (${pair.category}): el torneo no tiene la rama ${first.gender === 'F' ? 'femenina' : 'masculina'}; no se forma la pareja.`,
-        );
-        continue;
-      }
-      pairs.push({ ...pair, modality });
-    }
-  }
-  return { pairs, warnings };
-}
-
-/** Adds the pairs the registered players' labels form. Returns how many and the warnings. */
-function addLabelPairs(tournament: Tournament): { formed: number; warnings: string[] } {
-  const { pairs, warnings } = labelPairs(tournament, tournament.players);
-  for (const { modality, category, label, members } of pairs) {
-    tournament.pairs.push({ id: crypto.randomUUID(), modality, category, label, members });
-  }
-  return { formed: pairs.length, warnings };
 }
 
 /** The pairs a player is in (one per modality and category, at most). */
@@ -2415,7 +1765,6 @@ export function addPair(
     id: crypto.randomUUID(),
     modality: played,
     category: checkedPair(tournament, played, members, undefined, category),
-    label: null,
     members,
   };
   tournament.pairs.push(added);
@@ -2457,79 +1806,12 @@ export function removePair(tournamentId: string, pairId: string): TournamentView
   return save(tournament);
 }
 
-/**
- * Forms the pairs the registered players' labels (DB, DX) give, among those without a pair
- * (e.g. after adding Dobles to a tournament whose list was already imported).
- */
-export function formLabelPairs(tournamentId: string): {
-  view: TournamentView;
-  formed: number;
-  warnings: string[];
-} {
-  const tournament = load(tournamentId);
-  const { formed, warnings } = addLabelPairs(tournament);
-  return { view: save(tournament), formed, warnings };
-}
-
 /* ---------- Teams (Equipos) ---------- */
 
 function requireTeamModality(tournament: Tournament): void {
   if (!tournament.settings.modalities.includes(TEAM_MODALITY)) {
     throw new HttpError(400, 'El torneo no tiene la modalidad «Equipos».');
   }
-}
-
-/**
- * The teams the codes (column TEAM) form, among the players in no team yet (domain/teams.ts),
- * and why other codes form none. Nothing when the tournament doesn't play Equipos.
- */
-function labelTeams<P extends PairSource>(
-  tournament: Tournament,
-  players: P[],
-): { teams: LabeledTeam<P>[]; warnings: string[] } {
-  const { settings } = tournament;
-  if (!settings.modalities.includes(TEAM_MODALITY)) return { teams: [], warnings: [] };
-  const inTeam = new Set(tournament.teams.flatMap((team) => team.members.map(({ id }) => id)));
-  const labeled = players.flatMap((player) => {
-    const label = player.modalities.team;
-    const category = groupedCategoryOf(player.category);
-    if (label === null || category === null) return [];
-    if (player.id !== undefined && inTeam.has(player.id)) return [];
-    const { name, delegation, gender } = player;
-    return [{ item: player, name, delegation, gender, category, label }];
-  });
-  const formed = teamsFromLabels(settings.teamSystem, labeled);
-  const teams: LabeledTeam<P>[] = [];
-  const warnings = [...formed.warnings];
-  for (const team of formed.teams) {
-    const gender = team.members.at(0)?.gender ?? null;
-    const division = gender === 'F' ? 'Femenino' : 'Masculino';
-    if (!teamDivisions(settings.divisions).includes(division)) {
-      warnings.push(
-        `Equipo ${team.label} de ${team.members.at(0)?.delegation ?? ''} (${team.category}): el torneo no tiene la rama ${division.toLowerCase()}; no se forma el equipo.`,
-      );
-      continue;
-    }
-    teams.push(team);
-  }
-  return { teams, warnings };
-}
-
-/** Adds the teams the registered players' codes form. Returns how many and the warnings. */
-function addLabelTeams(tournament: Tournament): { formed: number; warnings: string[] } {
-  const { teams, warnings } = labelTeams(tournament, tournament.players);
-  for (const { category, label, members } of teams) {
-    tournament.teams.push({
-      id: crypto.randomUUID(),
-      modality: TEAM_MODALITY,
-      category,
-      label,
-      name: '',
-      members,
-    });
-  }
-  nameTeams(tournament);
-  return { formed: teams.length, warnings };
 }
 
 /** The team a player is in (one at most), or undefined. */
@@ -2589,7 +1871,6 @@ function checkedTeam(
     id: team?.id ?? '',
     modality: TEAM_MODALITY,
     category,
-    label: null,
     name: '',
     members,
   });
@@ -2629,7 +1910,6 @@ export function addTeam(
     id: crypto.randomUUID(),
     modality: TEAM_MODALITY,
     category: checkedTeam(tournament, members, undefined, category),
-    label: null,
     name: '',
     members,
   };
@@ -2674,21 +1954,6 @@ export function removeTeam(tournamentId: string, teamId: string): TournamentView
   tournament.teams = tournament.teams.filter((candidate) => candidate !== team);
   nameTeams(tournament);
   return save(tournament);
-}
-
-/**
- * Forms the teams the registered players' codes (column TEAM) give, among those in no team
- * (e.g. after adding Equipos to a tournament whose list was already imported).
- */
-export function formLabelTeams(tournamentId: string): {
-  view: TournamentView;
-  formed: number;
-  warnings: string[];
-} {
-  const tournament = load(tournamentId);
-  requireTeamModality(tournament);
-  const { formed, warnings } = addLabelTeams(tournament);
-  return { view: save(tournament), formed, warnings };
 }
 
 /* ---------- Group stage ---------- */
