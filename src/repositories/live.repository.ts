@@ -17,6 +17,9 @@ export interface LiveTournament {
   knockoutSets: number;
   gamePoints: number;
   winMargin: number;
+  /** ISO dates (YYYY-MM-DD), or null: the referee links close after the last day. */
+  startDate: string | null;
+  endDate: string | null;
 }
 
 export interface BoardRow {
@@ -24,8 +27,11 @@ export interface BoardRow {
   tournamentId: string;
   table: number;
   code: string;
-  /** Code of the table's referee link (the tablet at the table: scores only this table). */
-  refereeCode: string;
+  /**
+   * Code of the table's referee link (the tablet at the table: scores only this table); null
+   * once taken away (until a new one is made).
+   */
+  refereeCode: string | null;
   /** Id of the table's YouTube video (its broadcast), or null. */
   youtube: string | null;
   /** The match on air (one of the table's), or null: none. */
@@ -74,7 +80,8 @@ export interface NewLiveMatch {
 const TOURNAMENT = `
   SELECT id, slug, nombre AS name, organizador_id AS "ownerId", mesas AS tables,
          sets_grupo AS "groupSets", sets_llaves AS "knockoutSets",
-         puntos_set AS "gamePoints", margen_set AS "winMargin"
+         puntos_set AS "gamePoints", margen_set AS "winMargin",
+         fecha_inicio::text AS "startDate", fecha_fin::text AS "endDate"
   FROM torneos`;
 
 export async function liveTournament(slug: string): Promise<LiveTournament | null> {
@@ -242,7 +249,8 @@ export async function setBoardCode(boardId: string, code: string): Promise<void>
   await sql().query('UPDATE marcadores SET codigo = $2 WHERE id = $1', [boardId, code]);
 }
 
-export async function setBoardRefereeCode(boardId: string, code: string): Promise<void> {
+/** The table's referee link: a new code, or null (taken away). */
+export async function setBoardRefereeCode(boardId: string, code: string | null): Promise<void> {
   await sql().query('UPDATE marcadores SET codigo_arbitro = $2 WHERE id = $1', [boardId, code]);
 }
 

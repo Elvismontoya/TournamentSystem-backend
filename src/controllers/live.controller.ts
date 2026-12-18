@@ -222,6 +222,14 @@ export const renewRefereeCode: RequestHandler = async (request, response) => {
   response.json(await service.renewRefereeCode(await target(request, response)));
 };
 
+export const removeRefereeCode: RequestHandler = async (request, response) => {
+  response.json(await service.removeRefereeCode(await target(request, response)));
+};
+
+export const renewAllRefereeCodes: RequestHandler = async (request, response) => {
+  response.json(await service.renewAllRefereeCodes(slug(request), currentUser(response)));
+};
+
 export const refereeBoard: RequestHandler = async (request, response) => {
   response.json(await service.refereeBoard(textParam(request, 'code')));
 };

@@ -128,6 +128,11 @@ export interface BroadcastView {
   tables: number;
   /** The tables with a scoreboard, in order. */
   boards: BoardView[];
+  /**
+   * The tournament's last day, once it is over: its referee links no longer work (the
+   * organizer corrects results from the tournament). Null while they work.
+   */
+  refereeClosedAfter: string | null;
 }
 
 /** The match to load on a table. */
@@ -397,6 +402,7 @@ export async function getBroadcast(slug: string, user: User): Promise<BroadcastV
     role: tournament.ownerId === user.id ? 'organizer' : 'broadcaster',
     tables: tournament.tables,
     boards: await Promise.all(boards.map((board) => boardView(board, tournament.name, true, true))),
+    refereeClosedAfter: refereeLinksClosedAfter(tournament),
   };
 }
 
@@ -428,12 +434,44 @@ export async function broadcastTarget(slug: string, user: User, table: number): 
 
 const REFEREE_GONE =
   'Este enlace de árbitro no existe o ya no está activo: pide el nuevo a quien lleva la transmisión.';
+const REFEREE_CLOSED =
+  'El torneo ya terminó: el enlace de árbitro dejó de funcionar. Los resultados se corrigen desde el torneo.';
 
-/** The table of a referee link (no login: the link is the key). */
-export async function refereeTarget(code: string): Promise<Target> {
-  const board = await repo.boardByRefereeCode(code, true);
+/** Today in Colombia (YYYY-MM-DD): the tournaments' dates are local. */
+export function colombiaToday(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(now);
+}
+
+/**
+ * The day the tournament's referee links stop working after (its last day: the end date, else
+ * the start date), when that day is over in Colombia; null while they work (or without dates).
+ */
+export function refereeLinksClosedAfter(
+  tournament: Pick<repo.LiveTournament, 'startDate' | 'endDate'>,
+  today: string = colombiaToday(),
+): string | null {
+  const last = tournament.endDate ?? tournament.startDate;
+  return last !== null && today > last ? last : null;
+}
+
+/**
+ * The table and tournament of a referee link (no login: the link is the key). A 404 once the
+ * link is renewed or taken away; a 410 once the tournament is over.
+ */
+async function refereeBoardOf(
+  code: string,
+  lock = false,
+): Promise<{ board: repo.BoardRow; tournament: repo.LiveTournament }> {
+  const board = await repo.boardByRefereeCode(code, lock);
   const tournament = board && (await repo.liveTournamentById(board.tournamentId));
   if (!board || !tournament) throw new HttpError(404, REFEREE_GONE);
+  if (refereeLinksClosedAfter(tournament) !== null) throw new HttpError(410, REFEREE_CLOSED);
+  return { board, tournament };
+}
+
+/** The table of a referee link, to change its scoreboard (locked). */
+export async function refereeTarget(code: string): Promise<Target> {
+  const { board, tournament } = await refereeBoardOf(code, true);
   return { tournament, board, referee: true };
 }
 
@@ -826,13 +864,37 @@ export function renewCode(target: Target): Promise<BoardView> {
   });
 }
 
-/** A new referee link for the table: the old one stops working (a tablet lost, a new referee). */
+/**
+ * A new referee link for the table (also after taking it away): the old one stops working (a
+ * tablet lost, a new referee).
+ */
 export function renewRefereeCode(target: Target): Promise<BoardView> {
   staffOnly(target);
   return change(target, async (board) => {
     board.refereeCode = newCode();
     await repo.setBoardRefereeCode(board.id, board.refereeCode);
   });
+}
+
+/** Takes the table's referee link away: it stops working, and none works until a new one. */
+export function removeRefereeCode(target: Target): Promise<BoardView> {
+  staffOnly(target);
+  return change(target, async (board) => {
+    board.refereeCode = null;
+    await repo.setBoardRefereeCode(board.id, null);
+  });
+}
+
+/**
+ * A new referee link for every table with a scoreboard (e.g. at the start of each day): every
+ * old one stops working, the ones taken away too get a new one.
+ */
+export async function renewAllRefereeCodes(slug: string, user: User): Promise<BroadcastView> {
+  const tournament = await broadcastTournament(slug, user);
+  for (const board of await repo.boardsOf(tournament.id)) {
+    await repo.setBoardRefereeCode(board.id, newCode());
+  }
+  return getBroadcast(slug, user);
 }
 
 /**
@@ -867,19 +929,15 @@ export async function publicBoard(code: string): Promise<BoardView | null> {
 
 /* ---------- The table's referee (by its link, no login) ---------- */
 
-/** The referee's table: its scoreboard (a 404 once the link is renewed). */
+/** The referee's table: its scoreboard (a 404 once the link changes, 410 once it's over). */
 export async function refereeBoard(code: string): Promise<BoardView> {
-  const board = await repo.boardByRefereeCode(code);
-  const tournament = board && (await repo.liveTournamentById(board.tournamentId));
-  if (!board || !tournament) throw new HttpError(404, REFEREE_GONE);
+  const { board, tournament } = await refereeBoardOf(code);
   return boardView(board, tournament.name, true);
 }
 
 /** The tournament, read only, for the referee's queue (the next match of the table). */
 export async function tournamentForReferee(code: string): Promise<TournamentView> {
-  const board = await repo.boardByRefereeCode(code);
-  const tournament = board && (await repo.liveTournamentById(board.tournamentId));
-  if (!tournament) throw new HttpError(404, REFEREE_GONE);
+  const { tournament } = await refereeBoardOf(code);
   await preloadTournament(tournament.slug, false);
   const found = findTournament(tournament.slug);
   if (!found) throw new HttpError(404, REFEREE_GONE);

@@ -1063,6 +1063,14 @@ ALTER TABLE inscripciones ADD CONSTRAINT inscripciones_documento_unico
   UNIQUE (torneo_id, documento) DEFERRABLE INITIALLY DEFERRED;
 `;
 
+/**
+ * A table's referee link can be taken away (no code until a new one is made). The links also
+ * stop working at midnight of the tournament's last day (checked by the service).
+ */
+const REFEREE_LINK_OFF = `
+ALTER TABLE marcadores ALTER COLUMN codigo_arbitro DROP NOT NULL;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1096,6 +1104,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 26, name: 'corregir un set cerrado del marcador', sql: LIVE_SET_FIX },
   { version: 27, name: 'parejas en varias categorías', sql: PAIRS_PER_CATEGORY },
   { version: 28, name: 'documento de cada jugador', sql: PLAYER_DOCUMENT },
+  { version: 29, name: 'desactivar el enlace de árbitro', sql: REFEREE_LINK_OFF },
 ];
 
 /** What the migrations need from the database. */

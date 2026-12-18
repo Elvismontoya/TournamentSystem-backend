@@ -30,9 +30,13 @@ broadcastRouter.get(`${tournament}/torneo`, controller.tournamentForBroadcast);
 broadcastRouter.get(tournament, controller.getBroadcast);
 // The table's scoreboard (created, with its code, the first time).
 broadcastRouter.put(table, controller.openBoard);
-// A new public code, or a new referee link (the old ones stop working).
+// A new public code, or a new referee link (the old ones stop working); the referee link taken
+// away; and a new referee link for every table (e.g. each morning). The referee links also stop
+// working at midnight of the tournament's last day.
 broadcastRouter.post(`${table}/codigo`, controller.renewCode);
 broadcastRouter.post(`${table}/codigo-arbitro`, controller.renewRefereeCode);
+broadcastRouter.delete(`${table}/codigo-arbitro`, controller.removeRefereeCode);
+broadcastRouter.post(`${tournament}/codigos-arbitro`, controller.renewAllRefereeCodes);
 // The table's YouTube broadcast (its link; null takes it away).
 broadcastRouter.put(`${table}/youtube`, controller.setYoutube);
 // The match on air: load the next one, or take it off (the table is left with none); and one

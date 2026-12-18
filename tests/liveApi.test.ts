@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { colombiaToday, refereeLinksClosedAfter } from '../src/services/live.service.ts';
 import { startTestApp, testDatabase } from './testApp.ts';
 
 const OWNER = { name: 'Ana', email: 'ana@club.test', password: 'clave-de-ana' };
@@ -83,7 +84,8 @@ before(async () => {
     modalities: ['Individual'],
     categories: ['U15'],
     divisions: ['Masculino'],
-    startDate: '2026-12-20',
+    // Far ahead: the referee links stop working once the last day is over.
+    startDate: '2099-12-20',
     endDate: null,
     location: '',
     tables: 4,
@@ -692,6 +694,74 @@ describe('Transmisión: árbitro de la mesa (su enlace, sin sesión)', () => {
     assert.equal((await call('GET', `/arbitro/${renewed}`, undefined, '')).status, 200);
     // Only the broadcast's team renews it.
     assert.equal((await call('POST', `${mesa(2)}/codigo-arbitro`, undefined, '')).status, 401);
+  });
+
+  it('se desactiva por mesa, y todos se renuevan de una vez', async () => {
+    const before = board((await call('PUT', mesa(2))).data).refereeCode ?? '';
+    // Only the broadcast's team takes it away.
+    assert.equal((await call('DELETE', `${mesa(2)}/codigo-arbitro`, undefined, '')).status, 401);
+    const off = await call('DELETE', `${mesa(2)}/codigo-arbitro`);
+    assert.equal(off.status, 200);
+    assert.equal(board(off.data).refereeCode, null);
+    assert.equal((await call('GET', `/arbitro/${before}`, undefined, '')).status, 404);
+
+    // Every table gets a new one (the one taken away too); the old ones stop working.
+    const kept = board((await call('PUT', mesa(1))).data).refereeCode ?? '';
+    const all = await call('POST', `/transmision/${slug}/codigos-arbitro`);
+    assert.equal(all.status, 200);
+    const boards = all.data.boards as Board[];
+    assert.ok(boards.length >= 2);
+    assert.ok(boards.every((entry) => entry.refereeCode !== null && entry.refereeCode !== kept));
+    assert.equal((await call('GET', `/arbitro/${kept}`, undefined, '')).status, 404);
+    const table2 = boards.find((entry) => entry.table === 2)?.refereeCode ?? '';
+    assert.equal((await call('GET', `/arbitro/${table2}`, undefined, '')).status, 200);
+    assert.equal(all.data.refereeClosedAfter, null);
+  });
+
+  it('deja de funcionar a la medianoche del último día del torneo (hora de Colombia)', async () => {
+    // 22:00 in Bogotá is already the next day in UTC.
+    assert.equal(colombiaToday(new Date('2026-12-18T03:00:00Z')), '2026-12-17');
+    const days = { startDate: '2026-12-20', endDate: '2026-12-21' };
+    assert.equal(refereeLinksClosedAfter(days, '2026-12-21'), null);
+    assert.equal(refereeLinksClosedAfter(days, '2026-12-22'), '2026-12-21');
+    // Without an end date, the start date is the last day; without dates, never.
+    assert.equal(refereeLinksClosedAfter({ ...days, endDate: null }, '2026-12-21'), '2026-12-20');
+    assert.equal(refereeLinksClosedAfter({ startDate: null, endDate: null }, '2030-01-01'), null);
+
+    // A tournament already over: its referee link answers that it ended.
+    const past = await call('POST', '/torneos', {
+      name: 'Abierto pasado',
+      sport: 'Tenis de mesa',
+      format: 'Grupos + eliminación',
+      modalities: ['Individual'],
+      categories: ['U15'],
+      divisions: ['Masculino'],
+      startDate: '2020-01-10',
+      endDate: '2020-01-11',
+      location: '',
+      tables: 2,
+      defaultGroupSize: 3,
+      seeded: false,
+      setsPerMatch: 3,
+      knockoutSetsPerMatch: 5,
+      pointsWin: 2,
+      pointsLoss: 1,
+      pointsWalkover: 0,
+    });
+    assert.equal(past.status, 201);
+    const pastSlug = String(past.data.id);
+    const code =
+      board((await call('PUT', `/transmision/${pastSlug}/mesas/1`)).data).refereeCode ?? '';
+    const closed = await call('GET', `/arbitro/${code}`, undefined, '');
+    assert.equal(closed.status, 410);
+    assert.match(String(closed.data.error), /El torneo ya terminó/);
+    assert.equal(
+      (await call('POST', `/arbitro/${code}/partido/eventos`, { type: 'point', side: 0 }, ''))
+        .status,
+      410,
+    );
+    const view = await call('GET', `/transmision/${pastSlug}`);
+    assert.equal(view.data.refereeClosedAfter, '2020-01-11');
   });
 });
 
