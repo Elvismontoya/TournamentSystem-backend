@@ -393,6 +393,17 @@ async function boardView(
   };
 }
 
+/**
+ * Every scoreboard of a tournament as the public sees them (its public page by QR): the match
+ * on air and each table's video, without the referee links.
+ */
+export async function publicBoardsOf(slug: string): Promise<BoardView[]> {
+  const tournament = await repo.liveTournament(slug);
+  if (!tournament) return [];
+  const boards = await repo.boardsOf(tournament.id);
+  return Promise.all(boards.map((board) => boardView(board, tournament.name, false)));
+}
+
 /** Every scoreboard of a tournament (the Transmisión section). */
 export async function getBroadcast(slug: string, user: User): Promise<BroadcastView> {
   const tournament = await broadcastTournament(slug, user);

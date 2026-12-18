@@ -1,8 +1,9 @@
 // Routes: only map URL + method to a controller. Mounted at /api/torneos.
 // Every tournament is private: "Mis torneos" and creating one need a session, and seeing or
-// changing a tournament needs to be its owner (middleware/auth.ts). Public pages for players
-// and spectators will have their own routes.
+// changing a tournament needs to be its owner (middleware/auth.ts). Its public page for players
+// and spectators (by a link the owner makes here) is in public.routes.ts.
 import { Router } from 'express';
+import * as publicController from '../controllers/public.controller.ts';
 import * as controller from '../controllers/tournaments.controller.ts';
 import { requireAuth, requireOwner } from '../middleware/auth.ts';
 import { preloadTournament } from '../repositories/tournament.repository.ts';
@@ -30,6 +31,11 @@ tournamentsRouter.delete(base, owner, controller.deleteTournament);
 
 // Settings
 tournamentsRouter.put(`${base}/configuracion`, owner, controller.updateSettings);
+
+// The public link (QR): its code, a new one (the old one stops working), or none (not public).
+tournamentsRouter.get(`${base}/publico`, owner, publicController.getPublicLink);
+tournamentsRouter.post(`${base}/publico`, owner, publicController.renewPublicLink);
+tournamentsRouter.delete(`${base}/publico`, owner, publicController.removePublicLink);
 
 // Registration
 tournamentsRouter.post(`${base}/participantes`, owner, controller.addPlayer);

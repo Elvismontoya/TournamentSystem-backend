@@ -5,6 +5,7 @@ import { authenticate } from '../middleware/auth.ts';
 import { accountRouter } from './account.routes.ts';
 import { authRouter } from './auth.routes.ts';
 import { broadcastRouter, publicLiveRouter, refereeRouter } from './live.routes.ts';
+import { publicRouter } from './public.routes.ts';
 import { tournamentsRouter } from './tournaments.routes.ts';
 
 export const apiRouter = Router();
@@ -19,3 +20,5 @@ apiRouter.use('/torneos', tournamentsRouter);
 apiRouter.use('/transmision', broadcastRouter);
 apiRouter.use('/arbitro', refereeRouter);
 apiRouter.use('/vivo', publicLiveRouter);
+// The tournament's public page (the QR for players and spectators), read only.
+apiRouter.use('/publico', publicRouter);

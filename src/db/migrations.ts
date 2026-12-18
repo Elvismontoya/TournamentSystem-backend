@@ -1085,6 +1085,15 @@ ALTER TABLE parejas DROP COLUMN etiqueta;
 ALTER TABLE equipos DROP COLUMN etiqueta;
 `;
 
+/**
+ * The tournament's public link (the QR for players and spectators): a code of its own, made,
+ * renewed or taken away by the organizer; none, the tournament isn't public.
+ */
+const PUBLIC_LINK = `
+ALTER TABLE torneos ADD COLUMN codigo_publico text UNIQUE
+  CHECK (codigo_publico ~ '^[A-Za-z0-9_-]{16,64}$');
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1120,6 +1129,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 28, name: 'documento de cada jugador', sql: PLAYER_DOCUMENT },
   { version: 29, name: 'desactivar el enlace de árbitro', sql: REFEREE_LINK_OFF },
   { version: 30, name: 'sin etiquetas de parejas y equipos', sql: NO_LABELS },
+  { version: 31, name: 'enlace público del torneo', sql: PUBLIC_LINK },
 ];
 
 /** What the migrations need from the database. */
