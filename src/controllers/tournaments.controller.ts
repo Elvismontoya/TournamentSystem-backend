@@ -103,8 +103,10 @@ function playerDetails(data: Record<string, unknown>): {
   gender?: Gender | null;
   category?: string | null;
   categories?: string[];
+  document?: string | null;
 } {
   return {
+    ...(data.document === undefined ? {} : { document: strOrNull(data.document, 'document') }),
     ...(data.delegationCode === undefined
       ? {}
       : { delegationCode: strOrNull(data.delegationCode, 'delegationCode') }),
@@ -267,6 +269,68 @@ export const importPlayers: RequestHandler = (request, response) => {
     return;
   }
   response.status(201).json(service.importPlayers(id(request), rows, map, codes, leagues));
+};
+
+/** Most files, players and rows one request may send (far above a national open). */
+const MAX_SHEET_FILES = 50;
+const MAX_SHEET_ROWS = 5000;
+
+const record = (value: unknown, field: string): Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new HttpError(400, `«${field}» debe ser un objeto.`);
+  }
+  return value as Record<string, unknown>;
+};
+
+const list = (value: unknown, field: string, max: number): unknown[] => {
+  if (!Array.isArray(value)) throw new HttpError(400, `«${field}» debe ser una lista.`);
+  if (value.length > max) {
+    throw new HttpError(400, `«${field}» admite hasta ${String(max)} elementos.`);
+  }
+  return value;
+};
+
+/** { files: [{ name, players: [...], entries: [...] }] } as the frontend reads the files. */
+function sheetFilesOf(value: unknown): service.SheetFile[] {
+  return list(value, 'files', MAX_SHEET_FILES).map((item, index) => {
+    const file = record(item, `files[${String(index)}]`);
+    return {
+      name: str(file.name, 'name').slice(0, 200),
+      players: list(file.players, 'players', MAX_SHEET_ROWS).map((entry) => {
+        const player = record(entry, 'players[]');
+        return {
+          ref: int(player.ref, 'ref'),
+          row: int(player.row, 'row'),
+          document: strOrNull(player.document, 'document'),
+          name: str(player.name, 'name'),
+          league: optionalStr(player.league, 'league'),
+          code: strOrNull(player.code, 'code'),
+          gender: strOrNull(player.gender, 'gender'),
+          ranking: intOrNull(player.ranking, 'ranking'),
+          category: strOrNull(player.category, 'category'),
+        };
+      }),
+      entries: list(file.entries, 'entries', MAX_SHEET_ROWS).map((entry) => {
+        const row = record(entry, 'entries[]');
+        return {
+          competition: str(row.competition, 'competition'),
+          refs: list(row.refs, 'refs', 8).map((ref) => int(ref, 'refs')),
+          where: str(row.where, 'where').slice(0, 200),
+        };
+      }),
+    };
+  });
+}
+
+/**
+ * The leagues' registration files (the tournament's template): { files, dryRun? }. The
+ * preview answers what it would do; the import (201) also brings the view.
+ */
+export const importSheets: RequestHandler = (request, response) => {
+  const data = body(request);
+  const dryRun = data.dryRun === true;
+  const result = service.importSheets(id(request), sheetFilesOf(data.files), dryRun);
+  response.status(dryRun ? 200 : 201).json(result);
 };
 
 /** { "Carmen de viboral": "El Carmen de Viboral" } — league of the file → the league it is. */

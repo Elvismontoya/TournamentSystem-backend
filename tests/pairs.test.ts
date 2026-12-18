@@ -178,7 +178,7 @@ describe('Parejas de dobles y mixtos', () => {
     assert.equal((await request('DELETE', `${id}/parejas/${added.id}`)).status, 200);
   });
 
-  it('a mano: por defecto la categoría mayor, o la elegida; una sola pareja por modalidad', async () => {
+  it('a mano: por defecto la categoría mayor, o la elegida; una sola pareja por modalidad y categoría', async () => {
     const dani = playerNamed(view, 'Dani').id;
     const elias = playerNamed(view, 'Elías').id;
     const ana = playerNamed(view, 'Ana').id;
@@ -218,10 +218,32 @@ describe('Parejas de dobles y mixtos', () => {
     view = up.data.view as ViewData;
     assert.equal(registered(view, 'Mixtos · U15'), 1);
 
-    // Already in a doubles pair.
-    const twice = await request('POST', url, { modality: 'Dobles', playerIds: [dani, carlos] });
+    // Already in a doubles pair of that category.
+    const twice = await request('POST', url, {
+      modality: 'Dobles',
+      playerIds: [dani, carlos],
+      category: 'U15',
+    });
     assert.equal(twice.status, 409);
-    assert.match(String(twice.data.error), /Dani ya juega dobles con Elías/);
+    assert.match(String(twice.data.error), /Dani ya juega dobles U15 con Elías/);
+    // Another category, with another partner: one pair per modality and category.
+    const other = await request('POST', url, { modality: 'Dobles', playerIds: [dani, carlos] });
+    assert.equal(other.status, 201);
+    assert.equal((other.data.added as PairData).category, 'U13');
+    view = other.data.view as ViewData;
+    assert.equal(registered(view, 'Dobles · U13 · Masculino'), 1);
+    assert.equal(registered(view, 'Dobles · U15 · Masculino'), 1);
+    // In U13 Dani already has a partner now.
+    const third = await request('POST', url, {
+      modality: 'Dobles',
+      playerIds: [dani, carlos],
+      category: 'U13',
+    });
+    assert.equal(third.status, 409);
+    assert.match(String(third.data.error), /Dani ya juega dobles U13 con Carlos/);
+    const removed = await request('DELETE', `${url}/${(other.data.added as PairData).id}`);
+    assert.equal(removed.status, 200);
+    view = removed.data as unknown as ViewData;
     // Doubles: same gender; mixed: a man and a woman.
     const mixedUp = await request('POST', url, { modality: 'Dobles', playerIds: [ana, carlos] });
     assert.equal(mixedUp.status, 400);

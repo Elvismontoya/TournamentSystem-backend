@@ -1023,6 +1023,46 @@ ALTER TABLE marcador_eventos
   ADD CONSTRAINT marcador_eventos_set_con_puntos CHECK (set_numero IS NULL OR puntos IS NOT NULL);
 `;
 
+/**
+ * A player can play doubles (and mixed doubles) in several categories: one pair per modality
+ * and category, no longer one per modality. Each member row carries its pair's category (kept
+ * in step when the pair changes category).
+ */
+const PAIRS_PER_CATEGORY = `
+ALTER TABLE pareja_integrantes ADD COLUMN categoria_id smallint;
+UPDATE pareja_integrantes r SET categoria_id = p.categoria_id FROM parejas p WHERE p.id = r.pareja_id;
+ALTER TABLE pareja_integrantes ALTER COLUMN categoria_id SET NOT NULL;
+ALTER TABLE parejas ADD CONSTRAINT parejas_id_modalidad_categoria_key
+  UNIQUE (id, modalidad_id, categoria_id);
+ALTER TABLE pareja_integrantes ADD CONSTRAINT pareja_integrantes_categoria_fkey
+  FOREIGN KEY (pareja_id, modalidad_id, categoria_id)
+  REFERENCES parejas (id, modalidad_id, categoria_id) ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'pareja_integrantes'::regclass AND contype = 'u'
+      AND pg_get_constraintdef(oid) LIKE 'UNIQUE (modalidad_id, inscripcion_id)%'
+  LOOP
+    EXECUTE format('ALTER TABLE pareja_integrantes DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+END $$;
+ALTER TABLE pareja_integrantes ADD CONSTRAINT pareja_integrantes_una_por_categoria
+  UNIQUE (modalidad_id, categoria_id, inscripcion_id) DEFERRABLE INITIALLY DEFERRED;
+`;
+
+/**
+ * The player's identity document (only the organizer sees it): an import of several leagues'
+ * files finds by it a player already registered. Unique in each tournament (none: any number).
+ */
+const PLAYER_DOCUMENT = `
+ALTER TABLE inscripciones ADD COLUMN documento text
+  CHECK (documento ~ '^[A-Z0-9]{1,30}$');
+ALTER TABLE inscripciones ADD CONSTRAINT inscripciones_documento_unico
+  UNIQUE (torneo_id, documento) DEFERRABLE INITIALLY DEFERRED;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1054,6 +1094,8 @@ export const MIGRATIONS: Migration[] = [
   { version: 24, name: 'partido al aire de cada mesa', sql: LIVE_ON_AIR },
   { version: 25, name: 'quién saca primero en cada set de dobles', sql: LIVE_SET_SERVER },
   { version: 26, name: 'corregir un set cerrado del marcador', sql: LIVE_SET_FIX },
+  { version: 27, name: 'parejas en varias categorías', sql: PAIRS_PER_CATEGORY },
+  { version: 28, name: 'documento de cada jugador', sql: PLAYER_DOCUMENT },
 ];
 
 /** What the migrations need from the database. */

@@ -1594,11 +1594,14 @@ describe('Crear torneo', () => {
         category,
         ...(categories === undefined ? {} : { categories }),
       });
-    // A U13 plays up into U15 and Libre; the own one always goes first.
+    // The ones sent: a U13 may play only up, into U15 and Libre (the own one goes when sent).
     const added = await add('U13', ['U15', 'Libre']);
     assert.equal(added.status, 201);
     const player = added.data.added as { id: string; categories: string[] };
-    assert.deepEqual(player.categories, ['U13', 'U15', 'Libre']);
+    assert.deepEqual(player.categories, ['U15', 'Libre']);
+    // None sent: the own one alone.
+    const alone = await add('U13', undefined, 'Iván');
+    assert.deepEqual((alone.data.added as { categories: string[] }).categories, ['U13']);
     // Nobody plays down, nor in a category the tournament doesn't have.
     const down = await add('U15', ['U13'], 'Bruno');
     assert.equal(down.status, 400);
@@ -1621,8 +1624,10 @@ describe('Crear torneo', () => {
         (candidate) => candidate.id === player.id,
       )?.categories;
     };
-    // The categories sent are the ones played.
+    // The categories sent are the ones played (the own one only if sent).
     assert.equal((await edit({ category: 'U13', categories: ['Mayores'] })).status, 200);
+    assert.deepEqual(await categoriesOf(), ['Mayores']);
+    assert.equal((await edit({ category: 'U13', categories: ['U13', 'Mayores'] })).status, 200);
     assert.deepEqual(await categoriesOf(), ['U13', 'Mayores']);
     assert.equal((await edit({ category: 'U15', categories: ['U13'] })).status, 400);
     // Not sent: moved up to U15 keeps Mayores; moved to Mayores, nothing younger stays.

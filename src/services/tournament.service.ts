@@ -59,6 +59,7 @@ import {
   categoriesOf,
   delegationCodeConflict,
   delegationCodeOf,
+  documentOf,
   INDIVIDUAL_ONLY,
   isTeam,
   MAX_CODE_LENGTH,
@@ -847,6 +848,20 @@ function validateNewPlayer(entry: NewPlayer, players: Player[]): void {
   if (entry.category && entry.category.trim().length > 60) {
     throw new HttpError(400, 'La categoría admite hasta 60 caracteres.');
   }
+  checkedDocument(entry.document, players);
+}
+
+/** A document written for a player (documentOf), free in the tournament; null: none. */
+function checkedDocument(value: string | null | undefined, others: Player[]): string | null {
+  let document: string | null;
+  try {
+    document = documentOf(value);
+  } catch (error) {
+    throw new HttpError(400, `${capitalize(error instanceof Error ? error.message : '')}.`);
+  }
+  const owner = document === null ? undefined : others.find((p) => p.document === document);
+  if (owner) throw new HttpError(409, `El documento ${value ?? ''} ya es de ${owner.name}.`);
+  return document;
 }
 
 /**
@@ -868,14 +883,17 @@ function categoryFor(tournament: Tournament, given: string | null | undefined): 
 }
 
 /**
- * Every category a player signed up by hand plays: the own one first, then the others chosen.
+ * Every category a player plays in Individual: the own one first, then the others chosen.
  * Each must be the tournament's and not younger than the own one (nobody plays down).
+ * `exact` (chosen by hand): just the ones chosen, so the own one may be left out (they only
+ * play up); none chosen is the own one alone.
  */
 function chosenCategories(
   tournament: Tournament,
   name: string,
   own: string | null,
   chosen: string[],
+  exact = false,
 ): string[] {
   const { categories } = tournament.settings;
   const age = categoryAge(tournament.settings.sport);
@@ -891,7 +909,8 @@ function chosenCategories(
       );
     }
   }
-  return [...new Set([...(own === null ? [] : [own]), ...others])];
+  const first = own === null || (exact && others.length > 0) ? [] : [own];
+  return [...new Set([...first, ...others])];
 }
 
 /**
@@ -920,7 +939,8 @@ function divisionProblem(
 export const MAX_TOURNAMENTS = 200;
 export const MAX_PLAYERS = 3000;
 
-function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
+/** `exact`: the categories were chosen by hand (see chosenCategories). */
+function register(tournament: Tournament, entries: NewPlayer[], exact = false): Player[] {
   if (tournament.players.length + entries.length > MAX_PLAYERS) {
     throw new HttpError(
       400,
@@ -942,7 +962,14 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
     assigned.push(bib);
     const category = categoryFor(tournament, entry.category);
     // The own category first, then the older ones signed up for (only the tournament's).
-    const categories = chosenCategories(tournament, entry.name, category, entry.categories ?? []);
+    const categories = chosenCategories(
+      tournament,
+      entry.name,
+      category,
+      entry.categories ?? [],
+      exact,
+    );
+    const document = checkedDocument(entry.document, [...tournament.players, ...added]);
     added.push({
       id: crypto.randomUUID(),
       bib,
@@ -953,6 +980,7 @@ function register(tournament: Tournament, entries: NewPlayer[]): Player[] {
       category,
       categories,
       modalities: entry.modalities ?? { ...INDIVIDUAL_ONLY },
+      ...(document === null ? {} : { document }),
     });
   }
   // Individual needs the player's division; doubles check it when the pair is formed.
@@ -974,7 +1002,7 @@ export function addPlayer(
 ): { view: TournamentView; added: Player } {
   const tournament = load(tournamentId);
   validateNewPlayer(entry, tournament.players);
-  const [added] = register(tournament, [entry]);
+  const [added] = register(tournament, [entry], true);
   return { view: save(tournament), added };
 }
 
@@ -1025,7 +1053,7 @@ export function updatePlayer(
       ? withOwnCategory(player, category).filter(
           (name) => category === null || age(name) >= age(category),
         )
-      : chosenCategories(tournament, entry.name, category, entry.categories);
+      : chosenCategories(tournament, entry.name, category, entry.categories, true);
   const problem = player.modalities.individual
     ? divisionProblem(tournament.settings, { category, categories, gender })
     : null;
@@ -1081,6 +1109,9 @@ export function updatePlayer(
         delegation,
         code,
       );
+  // The document only changes when sent (validateNewPlayer checked it is free).
+  const document =
+    entry.document === undefined ? (player.document ?? null) : documentOf(entry.document);
   Object.assign(player, {
     name: entry.name.trim(),
     ...joined,
@@ -1089,6 +1120,7 @@ export function updatePlayer(
     category,
     categories,
     gender,
+    document,
   });
   for (const { pair, category: pairCategory } of pairCategories) pair.category = pairCategory;
   if (team && teamCategory !== null) team.category = teamCategory;
@@ -1770,6 +1802,370 @@ export function importPlayers(
   return { view: save(tournament), added };
 }
 
+/* ---------- Registration sheets (one file per league) ---------- */
+
+/** A player of a file's sheet "Jugadores": `ref` is their number in that file only. */
+export interface SheetPlayer {
+  ref: number;
+  /** Their row in the sheet (for the messages). */
+  row: number;
+  document: string | null;
+  name: string;
+  league: string;
+  code: string | null;
+  gender: string | null;
+  ranking: number | null;
+  category: string | null;
+}
+
+/** A row of a modality sheet: a competition (its key) and the file's numbers it takes. */
+export interface SheetEntry {
+  competition: string;
+  /** One number (Individual), two (a pair) or the players of a team. */
+  refs: number[];
+  /** Where it is in the file ("Dobles, DOBLES · U15 · MASCULINO, fila 9"), for the messages. */
+  where: string;
+}
+
+/** A league's registration file, as the frontend reads it. */
+export interface SheetFile {
+  name: string;
+  players: SheetPlayer[];
+  entries: SheetEntry[];
+}
+
+/** What importing registration files does (or would do, in the preview). */
+export interface SheetImport {
+  /** New players. */
+  added: number;
+  /** Players already registered (same document, or same name and category) who get more. */
+  updated: number;
+  /** New sign-ups to Individual competitions, and new pairs and teams. */
+  individual: number;
+  pairs: number;
+  teams: number;
+  /** Rows registered already as they are (e.g. the same file again): left as they are. */
+  existing: number;
+  /** What blocks the import: one per problem, saying where it is. */
+  errors: string[];
+  /** What doesn't block it (players of "Jugadores" in no modality: not imported). */
+  notices: string[];
+}
+
+/** "U-11", "SUB 11", "u11" → "U11": a category as written, to compare. */
+const categoryKey = (name: string) =>
+  name.toUpperCase().replaceAll(/[\s-]/g, '').replace(/^SUB/, 'U');
+
+const sameMembers = (a: Player[], b: Player[]) =>
+  a.length === b.length && a.every((member) => b.includes(member));
+
+/**
+ * Imports the files on `tournament` (not saved): their players, found by document (else by
+ * name and own category) among the registered ones or created with the next Nr., and what each
+ * plays. Every problem is collected, not thrown.
+ */
+function applySheets(tournament: Tournament, files: SheetFile[]): SheetImport {
+  const result: SheetImport = {
+    added: 0,
+    updated: 0,
+    individual: 0,
+    pairs: 0,
+    teams: 0,
+    existing: 0,
+    errors: [],
+    notices: [],
+  };
+  const { settings } = tournament;
+  const competitions = new Map(competitionsOf(settings).map((entry) => [entry.key, entry]));
+  const sportId = catalog.findSport(settings.sport)?.id;
+  const ownCategories = new Map(
+    (sportId === undefined ? [] : catalog.categoriesOfSport(sportId)).map(({ name }) => [
+      categoryKey(name),
+      name,
+    ]),
+  );
+  const created = new Set<Player>();
+  const changed = new Set<Player>();
+
+  for (const file of files) {
+    const prefix = files.length > 1 ? `${file.name}: ` : '';
+    const fail = (message: string) => result.errors.push(`${prefix}${message}`);
+    const rows = new Map<number, SheetPlayer>();
+    for (const row of file.players) {
+      if (rows.has(row.ref))
+        fail(`Jugadores, fila ${String(row.row)}: el Nº ${String(row.ref)} está repetido.`);
+      else rows.set(row.ref, row);
+    }
+    // Each number once: the player it is (null: it has a problem, already told).
+    const resolved = new Map<number, Player | null>();
+    const playerOf = (ref: number, where: string): Player | null => {
+      const row = rows.get(ref);
+      if (!row) {
+        fail(`${where}: el Nº ${String(ref)} no está en la hoja Jugadores.`);
+        return null;
+      }
+      if (!resolved.has(ref)) {
+        const problems: string[] = [];
+        const player = sheetPlayer(tournament, row, ownCategories, problems, created, changed);
+        for (const problem of problems) fail(`Jugadores, fila ${String(row.row)}: ${problem}.`);
+        resolved.set(ref, player);
+      }
+      return resolved.get(ref) ?? null;
+    };
+
+    const used = new Set<number>();
+    for (const entry of file.entries) {
+      const competition = competitions.get(entry.competition);
+      if (!competition) {
+        fail(`${entry.where}: el torneo no tiene la competencia «${entry.competition}».`);
+        continue;
+      }
+      for (const ref of entry.refs) used.add(ref);
+      const members = entry.refs.map((ref) => playerOf(ref, entry.where));
+      if (!members.every((member) => member !== null)) continue;
+      try {
+        const added = signUp(tournament, competition, members);
+        if (added) {
+          result[added] += 1;
+          for (const member of members) changed.add(member);
+        } else {
+          result.existing += 1;
+        }
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        fail(`${entry.where}: ${error.message}`);
+      }
+    }
+    const unused = file.players.filter((row) => !used.has(row.ref));
+    if (unused.length > 0) {
+      const names = unused.slice(0, 5).map((row) => `Nº ${String(row.ref)} ${row.name}`);
+      result.notices.push(
+        `${prefix}${unused.length === 1 ? 'Un jugador' : `${String(unused.length)} jugadores`} de la hoja Jugadores no ${unused.length === 1 ? 'está' : 'están'} en ninguna modalidad y no se ${unused.length === 1 ? 'importa' : 'importan'}: ${names.join(', ')}${unused.length > 5 ? '…' : ''}.`,
+      );
+    }
+  }
+  if (tournament.players.length > MAX_PLAYERS) {
+    result.errors.push(
+      `Un torneo admite hasta ${String(MAX_PLAYERS)} participantes: con estos archivos tendría ${String(tournament.players.length)}.`,
+    );
+  }
+  result.added = created.size;
+  result.updated = [...changed].filter((player) => !created.has(player)).length;
+  tournament.players = sortByRanking(tournament.players);
+  nameTeams(tournament);
+  return result;
+}
+
+/**
+ * The player a row of "Jugadores" is: the registered one with its document (else with its
+ * name and own category, if neither has another document), or a new one (added to the
+ * tournament, with the next Nr.). Null when the row has problems (`problems`).
+ */
+function sheetPlayer(
+  tournament: Tournament,
+  row: SheetPlayer,
+  ownCategories: Map<string, string>,
+  problems: string[],
+  created: Set<Player>,
+  changed: Set<Player>,
+): Player | null {
+  const name = row.name.trim();
+  const delegation = row.league.trim();
+  if (name === '') problems.push(`falta el nombre del Nº ${String(row.ref)}`);
+  if (name.length > MAX_PLAYER_TEXT || delegation.length > MAX_PLAYER_TEXT) {
+    problems.push(`el nombre y la liga admiten hasta ${String(MAX_PLAYER_TEXT)} caracteres`);
+  }
+  let document: string | null = null;
+  try {
+    document = documentOf(row.document);
+  } catch (error) {
+    problems.push(error instanceof Error ? error.message : 'documento no válido');
+  }
+  const genderText = (row.gender ?? '').trim().toUpperCase();
+  const gender: Gender | null =
+    genderText === ''
+      ? null
+      : genderText.startsWith('F')
+        ? 'F'
+        : genderText.startsWith('M')
+          ? 'M'
+          : null;
+  if (genderText !== '' && gender === null)
+    problems.push(`el género es F o M (dice «${row.gender ?? ''}»)`);
+  if (row.ranking !== null && (!Number.isInteger(row.ranking) || row.ranking < 0)) {
+    problems.push('el ranking es un número entero (0 o más)');
+  }
+  const categoryText = (row.category ?? '').trim();
+  const category =
+    categoryText === '' ? null : (ownCategories.get(categoryKey(categoryText)) ?? null);
+  if (categoryText !== '' && category === null) {
+    problems.push(
+      `la categoría «${categoryText}» no existe (${[...ownCategories.values()].join(', ')})`,
+    );
+  }
+  const code = delegationCodeOf(row.code);
+  if (code !== null && !CODE_PATTERN.test(code)) {
+    problems.push(
+      `el código de liga «${code}» es de hasta ${String(MAX_CODE_LENGTH)} letras o números`,
+    );
+  }
+  if (problems.length > 0) return null;
+
+  const key = personKey(name);
+  const registered =
+    (document === null ? undefined : tournament.players.find((p) => p.document === document)) ??
+    tournament.players.find(
+      (p) =>
+        personKey(p.name) === key &&
+        p.category === category &&
+        (document === null || (p.document ?? null) === null),
+    );
+  if (registered) {
+    if (document !== null && (registered.document ?? null) === null) {
+      registered.document = document;
+      changed.add(registered);
+    }
+    return registered;
+  }
+  const player: Player = {
+    id: crypto.randomUUID(),
+    bib: nextFreeBib(tournament.players),
+    name,
+    ...joinDelegation(tournament.players, delegation, code),
+    ranking: row.ranking,
+    gender,
+    category,
+    categories: [],
+    modalities: { individual: false, doubles: null, mixed: null, team: null },
+    ...(document === null ? {} : { document }),
+  };
+  tournament.players.push(player);
+  shareDelegation(tournament.players, player);
+  created.add(player);
+  return player;
+}
+
+/**
+ * Signs players up for a competition: one player (Individual), a pair or a team, checked as by
+ * hand. Returns what was added, or null when it was registered already. Throws HttpError.
+ */
+function signUp(
+  tournament: Tournament,
+  competition: Competition,
+  members: Player[],
+): 'individual' | 'pairs' | 'teams' | null {
+  const { category, modality } = competition;
+  if (modality === INDIVIDUAL) {
+    const player = members.at(0);
+    if (!player || members.length !== 1) throw new HttpError(400, 'Va un jugador por fila.');
+    return signUpIndividual(tournament, competition, player) ? 'individual' : null;
+  }
+  if (modality === TEAM_MODALITY) {
+    if (
+      tournament.teams.some(
+        (team) => team.category === category && sameMembers(team.members, members),
+      )
+    ) {
+      return null;
+    }
+    const team: Team = {
+      id: crypto.randomUUID(),
+      modality: TEAM_MODALITY,
+      category: checkedTeam(tournament, members, undefined, category),
+      label: null,
+      name: '',
+      members,
+    };
+    if (competitionOfTeam(tournament.settings, team)?.key !== competition.key) {
+      throw new HttpError(
+        400,
+        `Ese equipo no juega ${competition.key} (revisa el género de sus jugadores).`,
+      );
+    }
+    tournament.teams.push(team);
+    return 'teams';
+  }
+  const a = members.at(0);
+  const b = members.at(1);
+  if (!a || !b || members.length !== 2) {
+    throw new HttpError(400, 'Falta el otro jugador de la pareja (cada pareja son dos filas).');
+  }
+  if (
+    tournament.pairs.some(
+      (pair) =>
+        pair.modality === modality &&
+        pair.category === category &&
+        sameMembers(pair.members, members),
+    )
+  ) {
+    return null;
+  }
+  const pair: Pair = {
+    id: crypto.randomUUID(),
+    modality,
+    category: checkedPair(tournament, modality, [a, b], undefined, category),
+    label: null,
+    members: [a, b],
+  };
+  if (competitionOfPair(tournament.settings, pair)?.key !== competition.key) {
+    throw new HttpError(
+      400,
+      `${a.name} y ${b.name} no juegan ${competition.key} (revisa su género).`,
+    );
+  }
+  tournament.pairs.push(pair);
+  return 'pairs';
+}
+
+/** A player in an Individual competition (its division, never younger than their own). */
+function signUpIndividual(
+  tournament: Tournament,
+  competition: Competition,
+  player: Player,
+): boolean {
+  const age = categoryAge(tournament.settings.sport);
+  if (competition.division !== 'Mixto') {
+    const gender = competition.division === 'Femenino' ? 'F' : 'M';
+    if (player.gender === null)
+      throw new HttpError(400, `Falta el género (F o M) de ${player.name}.`);
+    if (player.gender !== gender) {
+      throw new HttpError(400, `${player.name} no juega ${competition.key} (revisa su género).`);
+    }
+  }
+  if (player.category !== null && age(competition.category) < age(player.category)) {
+    throw new HttpError(
+      400,
+      `${player.name} es ${player.category}: no puede jugar ${competition.category} (nadie juega en una categoría menor que la suya).`,
+    );
+  }
+  const playing = player.modalities.individual ? categoriesOf(player) : [];
+  if (playing.includes(competition.category)) return false;
+  player.categories = [...playing, competition.category];
+  player.modalities = { ...player.modalities, individual: true };
+  return true;
+}
+
+/**
+ * Registration files of the leagues (several at once): their players and what each plays. The
+ * preview (`dryRun`) tells what it would do; importing needs no problem left and something new.
+ */
+export function importSheets(
+  tournamentId: string,
+  files: SheetFile[],
+  dryRun: boolean,
+): SheetImport & { view?: TournamentView } {
+  const tournament = load(tournamentId);
+  const result = applySheets(tournament, files);
+  if (dryRun) return result;
+  if (result.errors.length > 0) {
+    throw new HttpError(400, 'Hay problemas por resolver antes de importar.', result.errors);
+  }
+  if (result.added + result.updated + result.individual + result.pairs + result.teams === 0) {
+    throw new HttpError(400, 'No hay nada nuevo para importar: todo ya está inscrito.');
+  }
+  return { ...result, view: save(tournament) };
+}
+
 /* ---------- Pairs (doubles, mixed doubles) ---------- */
 
 /** What forming pairs needs of a player (one being imported has no id yet). */
@@ -1848,7 +2244,7 @@ function addLabelPairs(tournament: Tournament): { formed: number; warnings: stri
   return { formed: pairs.length, warnings };
 }
 
-/** The pairs a player is in (one of doubles and one of mixed doubles, at most). */
+/** The pairs a player is in (one per modality and category, at most). */
 function pairsOf(tournament: Tournament, player: Player): Pair[] {
   return tournament.pairs.filter((pair) => pair.members.includes(player));
 }
@@ -1946,22 +2342,25 @@ function checkedPair(
   if (a.id === b.id) throw new HttpError(400, 'Elige dos jugadores distintos para la pareja.');
   const problem = pairGenderProblem(modality, a, b);
   if (problem) throw new HttpError(400, `${capitalize(problem)}.`);
+  const category = pairCategoryFor(tournament, members, wanted, pair?.category);
+  // One pair per modality and category: the same player (or the same pair) can play another
+  // category, formed there on its own (in the file or by hand).
   for (const member of members) {
     const other = tournament.pairs.find(
       (candidate) =>
         candidate !== pair &&
         candidate.modality === modality &&
+        candidate.category === category &&
         candidate.members.some((player) => player.id === member.id),
     );
     if (other) {
       const partner = other.members.find((player) => player.id !== member.id);
       throw new HttpError(
         409,
-        `${member.name} ya juega ${modality.toLowerCase()} con ${partner?.name ?? 'otro jugador'}: sepáralos primero.`,
+        `${member.name} ya juega ${modality.toLowerCase()} ${category} con ${partner?.name ?? 'otro jugador'}: sepáralos primero.`,
       );
     }
   }
-  const category = pairCategoryFor(tournament, members, wanted, pair?.category);
   const division = pairDivision(tournament.settings, modality, a.gender);
   if (division === null) {
     throw new HttpError(

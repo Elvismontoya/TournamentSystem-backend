@@ -350,6 +350,7 @@ function rowsOf(loaded: LoadedTournament, summary: SummaryColumns): Snapshot {
       pareja_mixtos: player.modalities.mixed,
       equipo: player.modalities.team,
       orden: index,
+      documento: player.document ?? null,
     });
     [...new Set(player.categories ?? [])].forEach((name, order) => {
       put('inscripcion_categorias', {
@@ -362,11 +363,12 @@ function rowsOf(loaded: LoadedTournament, summary: SummaryColumns): Snapshot {
 
   tournament.pairs.forEach((pair, index) => {
     const modalidad = modalityId(pair.modality);
+    const categoria = categoryId(pair.category);
     put('parejas', {
       id: pair.id,
       torneo_id: torneoId,
       modalidad_id: modalidad,
-      categoria_id: categoryId(pair.category),
+      categoria_id: categoria,
       etiqueta: pair.label,
       orden: index,
     });
@@ -374,6 +376,7 @@ function rowsOf(loaded: LoadedTournament, summary: SummaryColumns): Snapshot {
       put('pareja_integrantes', {
         pareja_id: pair.id,
         modalidad_id: modalidad,
+        categoria_id: categoria,
         posicion: position + 1,
         inscripcion_id: member.id,
       });
@@ -787,6 +790,7 @@ interface TournamentData {
     pareja_dobles: string | null;
     pareja_mixtos: string | null;
     equipo: string | null;
+    documento: string | null;
   }[];
   inscripcion_categorias: { inscripcion_id: string; categoria_id: number }[];
   parejas: {
@@ -904,7 +908,7 @@ const TOURNAMENT_DATA = `SELECT
   ${list('SELECT id, nombre, clave, codigo FROM delegaciones WHERE torneo_id = $1', 'x.clave')} AS delegaciones,
   ${list(
     `SELECT id, numero, nombre, genero, ranking, delegacion_id, categoria_id, individual,
-            pareja_dobles, pareja_mixtos, equipo, orden
+            pareja_dobles, pareja_mixtos, equipo, orden, documento
      FROM inscripciones WHERE torneo_id = $1`,
     'x.orden',
   )} AS inscripciones,
@@ -1037,6 +1041,7 @@ function assemble(data: TournamentData): { tournament: Tournament; ids: Map<stri
         mixed: entry.pareja_mixtos,
         team: entry.equipo,
       },
+      ...(entry.documento === null ? {} : { document: entry.documento }),
     };
   });
   const playerById = new Map(players.map((player) => [player.id, player]));

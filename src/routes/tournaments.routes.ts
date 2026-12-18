@@ -34,6 +34,8 @@ tournamentsRouter.put(`${base}/configuracion`, owner, controller.updateSettings)
 // Registration
 tournamentsRouter.post(`${base}/participantes`, owner, controller.addPlayer);
 tournamentsRouter.post(`${base}/participantes/importar`, owner, controller.importPlayers);
+// The leagues' registration files (the tournament's template), read by the frontend.
+tournamentsRouter.post(`${base}/participantes/planilla`, owner, controller.importSheets);
 tournamentsRouter.delete(`${base}/participantes`, owner, controller.removeAllPlayers);
 tournamentsRouter.put(`${base}/participantes/:playerId`, owner, controller.updatePlayer);
 tournamentsRouter.delete(`${base}/participantes/:playerId`, owner, controller.removePlayer);

@@ -36,11 +36,35 @@ export interface Player {
   /** Own age category ("U13", "Mayores"…), or null if not given. */
   category: string | null;
   /**
-   * Every category the player plays in (their own and the older ones they sign up for, the
-   * X under SUB 15, U19… in the federation's lists). Left out: only their own.
+   * Every category the player plays in Individual: usually their own and the older ones they
+   * sign up for; it may leave the own one out (they only play up). Left out: only their own.
    */
   categories?: string[];
   modalities: PlayerModalities;
+  /**
+   * Identity document (see documentOf), unique in the tournament: an import finds the player
+   * already registered by it. Only the organizer sees it. Left out or null: none given.
+   */
+  document?: string | null;
+}
+
+/** Longest identity document (once written as documentOf keeps it). */
+export const MAX_DOCUMENT_LENGTH = 30;
+const DOCUMENT_PATTERN = new RegExp(`^[A-Z0-9]{1,${String(MAX_DOCUMENT_LENGTH)}}$`);
+
+/**
+ * A document as kept: without spaces, dots nor dashes, in capitals ("1.023.456-7" →
+ * "10234567"); null when empty. Throws a message (Spanish) when it isn't one.
+ */
+export function documentOf(value: string | null | undefined): string | null {
+  const text = (value ?? '').replaceAll(/[\s.\-_]/g, '').toUpperCase();
+  if (text === '') return null;
+  if (!DOCUMENT_PATTERN.test(text)) {
+    throw new Error(
+      `el documento «${value ?? ''}» no es válido (solo letras y números, hasta ${String(MAX_DOCUMENT_LENGTH)})`,
+    );
+  }
+  return text;
 }
 
 /** Modalities played in pairs. */
@@ -285,4 +309,6 @@ export interface NewPlayer {
   categories?: string[];
   /** Left out: individual only. */
   modalities?: PlayerModalities;
+  /** Identity document, as written (documentOf keeps it). Left out: none (or unchanged). */
+  document?: string | null;
 }

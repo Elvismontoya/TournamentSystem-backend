@@ -492,7 +492,10 @@ describe('Esquema y mantenimiento', () => {
 
       assert.deepEqual(
         await migrate(migrationClient(old)),
-        [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
+        [
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+          27, 28,
+        ],
       );
       // Migration 13: the categories are named U11, U13…; Mayores stays.
       assert.deepEqual(
@@ -624,7 +627,8 @@ describe('Esquema y mantenimiento', () => {
         { pareja_1: pairIds[2], lado_1: null, estado: 'listo' },
       ]);
 
-      // A player is in one doubles pair at most: the database refuses a second one.
+      // A player is in one doubles pair per category at most: the database refuses a second
+      // one in the same category.
       await assert.rejects(
         inTransaction(fresh, async () => {
           await preloadTournament(slug, true);
@@ -635,7 +639,7 @@ describe('Esquema y mantenimiento', () => {
           two.members = [one.members[0], two.members[1]];
           saveTournament(tournament);
         }),
-        /pareja_integrantes_modalidad_id_inscripcion_id_key/,
+        /pareja_integrantes_una_por_categoria/,
       );
     } finally {
       await fresh.close();
