@@ -5,4 +5,4 @@
  * The version in force: the date they were last changed (YYYY-MM-DD). Change it together with
  * the frontend's (src/constants/legal.ts) whenever the texts change.
  */
-export const TERMS_VERSION = '2026-12-17';
+export const TERMS_VERSION = '2026-12-18';
