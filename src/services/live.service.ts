@@ -20,6 +20,7 @@ import {
   type LiveState,
   type Side,
 } from '../domain/liveScore.ts';
+import { DEFAULT_OVERLAY, type OverlayDesign } from '../domain/overlayDesign.ts';
 import { youtubeVideoId } from '../domain/youtube.ts';
 import { HttpError } from '../httpError.ts';
 import type { MatchCard } from '../models/tournament.ts';
@@ -91,6 +92,8 @@ export interface BoardView {
    * leave it out (the list didn't change).
    */
   played?: PlayedMatch[];
+  /** The tournament's overlay design: only on the public side (the overlay draws with it). */
+  overlay?: OverlayDesign;
   /**
    * Only in the answer to a change that decided something of a tournament's match (a set
    * closed, reopened, a W.O.): whether its result was written in the tournament, and why not.
@@ -133,6 +136,8 @@ export interface BroadcastView {
    * organizer corrects results from the tournament). Null while they work.
    */
   refereeClosedAfter: string | null;
+  /** The overlay's design, for every table (the default until one is saved). */
+  overlay: OverlayDesign;
 }
 
 /** The match to load on a table. */
@@ -414,7 +419,26 @@ export async function getBroadcast(slug: string, user: User): Promise<BroadcastV
     tables: tournament.tables,
     boards: await Promise.all(boards.map((board) => boardView(board, tournament.name, true, true))),
     refereeClosedAfter: refereeLinksClosedAfter(tournament),
+    overlay: (await repo.overlayOf(tournament.id)) ?? DEFAULT_OVERLAY,
   };
+}
+
+/**
+ * Saves the overlay's design (for every table of the tournament) and tells the open overlays,
+ * which redraw with it at once (nothing to paste again in OBS).
+ */
+export async function setOverlay(
+  slug: string,
+  user: User,
+  design: OverlayDesign,
+): Promise<OverlayDesign> {
+  const tournament = await broadcastTournament(slug, user);
+  await repo.saveOverlay(tournament.id, design);
+  const boards = await repo.boardsOf(tournament.id);
+  afterCommit(() => {
+    for (const board of boards) boardChanged(board.code);
+  });
+  return design;
 }
 
 /** A table's scoreboard, created (with its codes) the first time; locked to change it. */
@@ -962,7 +986,8 @@ export async function publicBoard(code: string): Promise<BoardView | null> {
   const board = await repo.boardByCode(code);
   if (!board) return null;
   const tournament = await repo.liveTournamentById(board.tournamentId);
-  return boardView(board, tournament?.name ?? '', false);
+  const view = await boardView(board, tournament?.name ?? '', false);
+  return { ...view, overlay: (await repo.overlayOf(board.tournamentId)) ?? DEFAULT_OVERLAY };
 }
 
 /* ---------- The table's referee (by its link, no login) ---------- */

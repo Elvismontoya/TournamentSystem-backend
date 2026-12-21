@@ -3,6 +3,7 @@
 
 import { sql } from '../db/context.ts';
 import type { LiveEvent, LiveServe, Side } from '../domain/liveScore.ts';
+import type { OverlayDesign } from '../domain/overlayDesign.ts';
 import type { MatchCard } from '../models/tournament.ts';
 
 /** What the scoreboards need of their tournament. */
@@ -243,6 +244,57 @@ export async function insertBoard(
   const row = rows.at(0);
   if (!row) throw new Error('No se creó el marcador.');
   return row;
+}
+
+/* ---------- The overlay's design ---------- */
+
+/** The tournament's overlay design, or null if it never saved one (the default then). */
+export async function overlayOf(tournamentId: string): Promise<OverlayDesign | null> {
+  const rows = await sql().query<OverlayDesign>(
+    `SELECT esquina AS corner, tamano AS size, color_base AS base, color_acento AS accent,
+       mostrar_momento AS "showMoment", mostrar_delegaciones AS "showDelegations",
+       mostrar_tarjetas AS "showCards", mostrar_sets AS "showSetScores", forma AS shape,
+       letra AS "nameFont", mayusculas AS uppercase, margen AS margin, fondo AS background,
+       mostrar_saque AS "showServe", mostrar_barra AS "showAccentBar"
+     FROM disenos_overlay WHERE torneo_id = $1`,
+    [tournamentId],
+  );
+  return rows.at(0) ?? null;
+}
+
+export async function saveOverlay(tournamentId: string, design: OverlayDesign): Promise<void> {
+  await sql().query(
+    `INSERT INTO disenos_overlay (torneo_id, esquina, tamano, color_base, color_acento,
+       mostrar_momento, mostrar_delegaciones, mostrar_tarjetas, mostrar_sets, forma, letra,
+       mayusculas, margen, fondo, mostrar_saque, mostrar_barra)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     ON CONFLICT (torneo_id) DO UPDATE SET esquina = EXCLUDED.esquina, tamano = EXCLUDED.tamano,
+       color_base = EXCLUDED.color_base, color_acento = EXCLUDED.color_acento,
+       mostrar_momento = EXCLUDED.mostrar_momento,
+       mostrar_delegaciones = EXCLUDED.mostrar_delegaciones,
+       mostrar_tarjetas = EXCLUDED.mostrar_tarjetas, mostrar_sets = EXCLUDED.mostrar_sets,
+       forma = EXCLUDED.forma, letra = EXCLUDED.letra, mayusculas = EXCLUDED.mayusculas,
+       margen = EXCLUDED.margen, fondo = EXCLUDED.fondo, mostrar_saque = EXCLUDED.mostrar_saque,
+       mostrar_barra = EXCLUDED.mostrar_barra, actualizado = now()`,
+    [
+      tournamentId,
+      design.corner,
+      design.size,
+      design.base,
+      design.accent,
+      design.showMoment,
+      design.showDelegations,
+      design.showCards,
+      design.showSetScores,
+      design.shape,
+      design.nameFont,
+      design.uppercase,
+      design.margin,
+      design.background,
+      design.showServe,
+      design.showAccentBar,
+    ],
+  );
 }
 
 /** Deletes a table's scoreboard, with its matches and their events (ON DELETE CASCADE). */

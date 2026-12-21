@@ -4,6 +4,16 @@ import type { RequestHandler } from 'express';
 import { inTransaction } from '../db/context.ts';
 import type { Database } from '../db/database.ts';
 import type { LiveEvent, LiveServe } from '../domain/liveScore.ts';
+import {
+  OVERLAY_BACKGROUNDS,
+  OVERLAY_CORNERS,
+  OVERLAY_FONTS,
+  OVERLAY_MARGINS,
+  OVERLAY_SHAPES,
+  OVERLAY_SIZES,
+  overlayColour,
+  overlayOption,
+} from '../domain/overlayDesign.ts';
 import { HttpError } from '../httpError.ts';
 import { currentUser } from '../middleware/auth.ts';
 import { MATCH_CARDS, type MatchCard } from '../models/tournament.ts';
@@ -11,6 +21,7 @@ import * as service from '../services/live.service.ts';
 import { watchBoard } from '../services/liveHub.ts';
 import {
   body,
+  bool,
   int,
   intOrNull,
   intParam,
@@ -83,6 +94,33 @@ export const getBroadcast: RequestHandler = async (request, response) => {
 
 export const openBoard: RequestHandler = async (request, response) => {
   response.json(await service.openBoard(await target(request, response)));
+};
+
+export const setOverlay: RequestHandler = async (request, response) => {
+  const data = body(request);
+  response.json(
+    await service.setOverlay(slug(request), currentUser(response), {
+      corner: overlayOption(str(data.corner, 'corner'), OVERLAY_CORNERS, 'corner'),
+      size: overlayOption(str(data.size, 'size'), OVERLAY_SIZES, 'size'),
+      base: overlayColour(str(data.base, 'base'), 'base'),
+      accent: overlayColour(str(data.accent, 'accent'), 'accent'),
+      showMoment: bool(data.showMoment, 'showMoment'),
+      showDelegations: bool(data.showDelegations, 'showDelegations'),
+      showCards: bool(data.showCards, 'showCards'),
+      showSetScores: bool(data.showSetScores, 'showSetScores'),
+      shape: overlayOption(str(data.shape, 'shape'), OVERLAY_SHAPES, 'shape'),
+      nameFont: overlayOption(str(data.nameFont, 'nameFont'), OVERLAY_FONTS, 'nameFont'),
+      uppercase: bool(data.uppercase, 'uppercase'),
+      margin: overlayOption(str(data.margin, 'margin'), OVERLAY_MARGINS, 'margin'),
+      background: overlayOption(
+        str(data.background, 'background'),
+        OVERLAY_BACKGROUNDS,
+        'background',
+      ),
+      showServe: bool(data.showServe, 'showServe'),
+      showAccentBar: bool(data.showAccentBar, 'showAccentBar'),
+    }),
+  );
 };
 
 export const closeBoard: RequestHandler = async (request, response) => {

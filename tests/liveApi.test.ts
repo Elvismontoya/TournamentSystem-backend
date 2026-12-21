@@ -891,3 +891,58 @@ describe('Transmisión: el resultado pasa al torneo', () => {
     assert.deepEqual((await official(2)).result.sets[0], [null, null]);
   });
 });
+
+describe('Transmisión: diseño del overlay', () => {
+  const design = {
+    corner: 'top-right',
+    size: 'large',
+    base: '#0B2F73',
+    accent: '#f2610c',
+    showMoment: false,
+    showDelegations: true,
+    showCards: false,
+    showSetScores: true,
+    shape: 'square',
+    nameFont: 'condensed',
+    uppercase: false,
+    margin: 'small',
+    background: 'translucent',
+    showServe: false,
+    showAccentBar: false,
+  };
+
+  it('sin guardar uno, el de siempre; se guarda para todo el torneo', async () => {
+    const before = (await call('GET', `/transmision/${slug}`)).data;
+    assert.equal((before.overlay as { corner: string }).corner, 'bottom-left');
+    const saved = await call('PUT', `/transmision/${slug}/overlay`, design);
+    assert.equal(saved.status, 200);
+    // The colour is kept in lower case.
+    assert.deepEqual(saved.data, { ...design, base: '#0b2f73' });
+    const after = (await call('GET', `/transmision/${slug}`)).data;
+    assert.deepEqual(after.overlay, saved.data);
+  });
+
+  it('el overlay público lo recibe con el marcador', async () => {
+    const opened = board((await call('PUT', mesa(1))).data);
+    const seen = await call('GET', `/vivo/${opened.code}`, undefined, '');
+    assert.equal(seen.status, 200);
+    assert.equal((seen.data.overlay as { accent: string }).accent, '#f2610c');
+  });
+
+  it('rechaza valores que no sirven, y a quien no lleva la transmisión', async () => {
+    const put = (data: unknown, as = auth) => call('PUT', `/transmision/${slug}/overlay`, data, as);
+    assert.equal((await put({ ...design, corner: 'middle' })).status, 400);
+    assert.equal((await put({ ...design, size: 'huge' })).status, 400);
+    assert.equal((await put({ ...design, base: 'red' })).status, 400);
+    assert.equal((await put({ ...design, showCards: 'yes' })).status, 400);
+    assert.equal((await put({ ...design, shape: 'round' })).status, 400);
+    assert.equal((await put({ ...design, nameFont: 'comic' })).status, 400);
+    assert.equal((await put({ ...design, margin: 'none' })).status, 400);
+    assert.equal((await put({ ...design, background: 'glass' })).status, 400);
+    // Every option is required.
+    assert.equal((await put({ ...design, showAccentBar: undefined })).status, 400);
+    // Beto was taken out of the broadcast (above): to him it doesn't exist.
+    assert.equal((await put(design, otherAuth)).status, 404);
+    assert.equal((await put(design, '')).status, 401);
+  });
+});

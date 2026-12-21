@@ -28,6 +28,8 @@ broadcastRouter.delete(`${tournament}/acceso/transmisores/:userId`, controller.r
 // The tournament, read only (its matches by table and time), and every table's scoreboard.
 broadcastRouter.get(`${tournament}/torneo`, controller.tournamentForBroadcast);
 broadcastRouter.get(tournament, controller.getBroadcast);
+// The overlay's design, for every table (the open overlays redraw with it at once).
+broadcastRouter.put(`${tournament}/overlay`, controller.setOverlay);
 // The table's scoreboard (created, with its code, the first time).
 broadcastRouter.put(table, controller.openBoard);
 // Stop broadcasting the table (opened by mistake): its scoreboard goes, with its matches and

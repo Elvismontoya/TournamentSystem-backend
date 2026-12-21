@@ -1094,6 +1094,38 @@ ALTER TABLE torneos ADD COLUMN codigo_publico text UNIQUE
   CHECK (codigo_publico ~ '^[A-Za-z0-9_-]{16,64}$');
 `;
 
+/**
+ * The broadcast overlay's design, one per tournament (every table's overlay): where it sits,
+ * its size, its two colours and what it shows. No row: the default design.
+ */
+const OVERLAY_DESIGN = `
+CREATE TABLE disenos_overlay (
+  torneo_id            uuid PRIMARY KEY REFERENCES torneos ON DELETE CASCADE,
+  esquina              text NOT NULL
+    CHECK (esquina IN ('bottom-left', 'bottom-right', 'top-left', 'top-right')),
+  tamano               text NOT NULL CHECK (tamano IN ('small', 'medium', 'large')),
+  color_base           text NOT NULL CHECK (color_base ~ '^#[0-9a-f]{6}$'),
+  color_acento         text NOT NULL CHECK (color_acento ~ '^#[0-9a-f]{6}$'),
+  mostrar_momento      boolean NOT NULL,
+  mostrar_delegaciones boolean NOT NULL,
+  mostrar_tarjetas     boolean NOT NULL,
+  mostrar_sets         boolean NOT NULL,
+  actualizado          timestamptz NOT NULL DEFAULT now()
+);
+`;
+
+/** More of the overlay's design: corners, letters, capitals, margin, background, serve, bar. */
+const OVERLAY_STYLE = `
+ALTER TABLE disenos_overlay
+  ADD COLUMN forma text NOT NULL DEFAULT 'rounded' CHECK (forma IN ('rounded', 'square')),
+  ADD COLUMN letra text NOT NULL DEFAULT 'sans' CHECK (letra IN ('sans', 'condensed')),
+  ADD COLUMN mayusculas boolean NOT NULL DEFAULT true,
+  ADD COLUMN margen text NOT NULL DEFAULT 'medium' CHECK (margen IN ('small', 'medium', 'large')),
+  ADD COLUMN fondo text NOT NULL DEFAULT 'solid' CHECK (fondo IN ('solid', 'translucent')),
+  ADD COLUMN mostrar_saque boolean NOT NULL DEFAULT true,
+  ADD COLUMN mostrar_barra boolean NOT NULL DEFAULT true;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1130,6 +1162,8 @@ export const MIGRATIONS: Migration[] = [
   { version: 29, name: 'desactivar el enlace de árbitro', sql: REFEREE_LINK_OFF },
   { version: 30, name: 'sin etiquetas de parejas y equipos', sql: NO_LABELS },
   { version: 31, name: 'enlace público del torneo', sql: PUBLIC_LINK },
+  { version: 32, name: 'diseño del overlay', sql: OVERLAY_DESIGN },
+  { version: 33, name: 'más opciones del overlay', sql: OVERLAY_STYLE },
 ];
 
 /** What the migrations need from the database. */
