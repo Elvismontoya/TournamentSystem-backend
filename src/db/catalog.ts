@@ -66,7 +66,7 @@ export const formatName = (id: number) => nameOf(all().formats, id, 'formato');
 export const modalityName = (id: number) => nameOf(all().modalities, id, 'modalidad');
 export const categoryName = (id: number) => nameOf(all().categories, id, 'categoría');
 
-/** The categories of a sport, in their order (U11 … Mayores). */
+/** The categories of a sport, in their order (U9 … Mayores). */
 export const categoriesOfSport = (sportId: number): CategoryEntry[] =>
   all().categories.filter((entry) => entry.sportId === sportId);
 

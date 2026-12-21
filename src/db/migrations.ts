@@ -1126,6 +1126,18 @@ ALTER TABLE disenos_overlay
   ADD COLUMN mostrar_barra boolean NOT NULL DEFAULT true;
 `;
 
+/**
+ * «U9», the youngest category: before U11 (the others move one place). Tournaments point at
+ * the catalog's ids, so none of them changes.
+ */
+const U9_CATEGORY = `
+UPDATE categorias SET orden = orden + 1
+WHERE deporte_id = (SELECT id FROM deportes WHERE codigo = 'tenis-de-mesa');
+INSERT INTO categorias (deporte_id, codigo, nombre, edad_max, orden)
+SELECT id, 'sub-9', 'U9', 9, 1 FROM deportes WHERE codigo = 'tenis-de-mesa'
+ON CONFLICT DO NOTHING;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1164,6 +1176,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 31, name: 'enlace público del torneo', sql: PUBLIC_LINK },
   { version: 32, name: 'diseño del overlay', sql: OVERLAY_DESIGN },
   { version: 33, name: 'más opciones del overlay', sql: OVERLAY_STYLE },
+  { version: 34, name: 'categoría U9', sql: U9_CATEGORY },
 ];
 
 /** What the migrations need from the database. */

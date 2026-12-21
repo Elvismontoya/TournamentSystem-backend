@@ -1197,7 +1197,7 @@ export function removeAllPlayers(tournamentId: string): TournamentView {
 }
 
 /**
- * How old a category of the sport is, by its place in the catalog (U11 = 0 … Mayores): a
+ * How old a category of the sport is, by its place in the catalog (U9 = 0 … Mayores): a
  * category outside it counts as the oldest, so it never blocks anyone. Libre counts as
  * Mayores (both are the adults'; anyone younger may play up into either).
  */

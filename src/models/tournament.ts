@@ -25,7 +25,7 @@ export interface TournamentSettings {
   format: string;
   /** "Individual", "Dobles"… (at least one). */
   modalities: string[];
-  /** "U11", "U13", "Mayores"… (at least one). */
+  /** "U9", "U11", "Mayores"… (at least one). */
   categories: string[];
   /**
    * Divisions by gender ("rama"): "Masculino" and/or "Femenino", or "Mixto" alone (men and
