@@ -583,8 +583,10 @@ function matchOfReference(reference: string | null): {
 
 /**
  * Writes what the scoreboard decided of a match loaded from the tournament, if it changed
- * (`before` → `after`): the result of that match in its group or bracket. A refusal (its group
- * closed, the lineup missing…) doesn't stop the scoreboard: it is told in the answer.
+ * (`before` → `after`): the result of that match in its group or bracket, with the cards of
+ * each side. The cards go when a set closes (and with the W.O.), or as soon as they change once
+ * the match is over. A refusal (its group closed, the lineup missing…) doesn't stop the
+ * scoreboard: it is told in the answer.
  */
 async function saveResult(
   tournament: repo.LiveTournament,
@@ -595,10 +597,16 @@ async function saveResult(
   const target = matchOfReference(match.reference);
   if (!target) return null;
   const result = decidedOf(match, after);
-  if (JSON.stringify(decidedOf(match, before)) === JSON.stringify(result)) return null;
+  const now = stateOf(match, after);
+  const setsChanged = JSON.stringify(decidedOf(match, before)) !== JSON.stringify(result);
+  const cardsChanged = JSON.stringify(stateOf(match, before).cards) !== JSON.stringify(now.cards);
+  if (!setsChanged && !(cardsChanged && now.finished)) return null;
   await preloadTournament(tournament.slug, true);
   try {
-    setResultFromBoard(tournament.slug, target.category, target.match, target.game, result);
+    setResultFromBoard(tournament.slug, target.category, target.match, target.game, {
+      ...result,
+      cards: now.cards,
+    });
   } catch (error) {
     if (error instanceof HttpError) {
       return { ok: false, message: `No se guardó en el torneo: ${error.message}` };

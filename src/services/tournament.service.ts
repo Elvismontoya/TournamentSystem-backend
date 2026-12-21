@@ -3333,6 +3333,30 @@ export interface BoardResult {
   sets: [number, number][];
   /** The side that didn't show up (W.O.), or null. */
   absent: 0 | 1 | null;
+  /** The cards (and time-out) of each side on the scoreboard; left out, the match's stay. */
+  cards?: [MatchCard[], MatchCard[]];
+}
+
+/**
+ * Puts a scoreboard's cards on a match (`key`: its card key): they replace the ones it had, in
+ * their order, and a card that was already there keeps the reason the organizer wrote.
+ */
+function writeBoardCards(
+  scope: CategoryScope,
+  key: string,
+  board: [MatchCard[], MatchCard[]],
+): void {
+  const current = scope.cards[key] ?? [[], []];
+  const side = (index: 0 | 1): GivenCard[] =>
+    MATCH_CARDS.filter((card) => board[index].includes(card)).map((card) => ({
+      card,
+      reason: current[index].find((given) => given.card === card)?.reason ?? null,
+    }));
+  const next: MatchCards = [side(0), side(1)];
+  const others = Object.fromEntries(
+    Object.entries(scope.cards).filter(([candidate]) => candidate !== key),
+  );
+  scope.cards = next[0].length === 0 && next[1].length === 0 ? others : { ...others, [key]: next };
 }
 
 /** The result a scoreboard gives, as the tournament keeps it (null: nothing decided yet). */
@@ -3356,8 +3380,9 @@ function resultFromBoard(board: BoardResult, rules: GroupRules): MatchResult | n
 
 /**
  * Writes what a match's live scoreboard decided as the match's result (it replaces what was
- * entered): its closed sets, or the W.O. In a team encounter, `game` is its match (0-4). The
- * same checks as entering it by hand: a 409/404 says why it couldn't be written.
+ * entered): its closed sets, or the W.O., and its cards when they come. In a team encounter,
+ * `game` is its match (0-4). The same checks as entering it by hand: a 409/404 says why it
+ * couldn't be written.
  */
 export function setResultFromBoard(
   tournamentId: string,
@@ -3388,6 +3413,12 @@ export function setResultFromBoard(
       throw new HttpError(400, 'En equipos se carga cada partido del encuentro.');
     }
     updateEncounterGame(tournamentId, category, target, game, replace);
+    if (board.cards) {
+      const saved = loadScope(tournamentId, category);
+      const key = gameCardKey(scheduledMatchKey(saved.scope, target), game);
+      writeBoardCards(saved.scope, key, board.cards);
+      saveScope(saved.tournament, saved.scope);
+    }
     return;
   }
   if (target.phase === 'groups') {
@@ -3397,5 +3428,6 @@ export function setResultFromBoard(
     const key = requireKnockoutMatch(scope, target.round, target.matchIndex);
     scope.knockoutResults = replace(scope.knockoutResults, key, knockoutRulesOf(scope));
   }
+  if (board.cards) writeBoardCards(scope, scheduledMatchKey(scope, target), board.cards);
   saveScope(owner, scope);
 }

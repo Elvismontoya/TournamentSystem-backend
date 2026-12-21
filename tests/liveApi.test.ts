@@ -788,6 +788,7 @@ describe('Transmisión: el resultado pasa al torneo', () => {
   interface OfficialMatch {
     result: { sets: [number | null, number | null][]; walkover?: 0 | 1 };
     summary: { finished: boolean; winner: 0 | 1 | null };
+    cards: { card: string; reason: string | null }[][];
   }
   const STAGE = encodeURIComponent('U15 · Masculino');
   const official = async (matchIndex: number): Promise<OfficialMatch> => {
@@ -835,16 +836,35 @@ describe('Transmisión: el resultado pasa al torneo', () => {
 
     assert.equal((await load(0)).status, 200);
     await call('PUT', `${mesa(3)}/partido/saque`, { side: 0 });
-    // A point decides nothing yet.
+    // A card, or a point, decides nothing yet.
+    const card = (side: number, given: string) =>
+      call('POST', `${mesa(3)}/partido/eventos`, { type: 'card', side, card: given });
+    assert.equal(saved((await card(0, 'TO')).data), undefined);
+    assert.equal(saved((await card(1, 'A')).data), undefined);
     const point = await call('POST', `${mesa(3)}/partido/eventos`, { type: 'point', side: 0 });
     assert.equal(saved(point.data), undefined);
+    assert.deepEqual((await official(0)).cards, [[], []]);
+    // The organizer writes why the yellow was given; the scoreboard keeps that reason.
+    const reason = await call('PUT', `/torneos/${slug}/categorias/${STAGE}/tarjetas`, {
+      phase: 'groups',
+      groupIndex: 0,
+      matchIndex: 0,
+      side: 1,
+      cards: [{ card: 'A', reason: 'Demora' }],
+    });
+    assert.equal(reason.status, 200);
     await adjust([11, 5]);
     const first = await nextSet();
     assert.deepEqual(saved(first.data), { ok: true, message: 'Resultado guardado en el torneo.' });
-    assert.deepEqual((await official(0)).result.sets, [
+    const closed = await official(0);
+    assert.deepEqual(closed.result.sets, [
       [11, 5],
       [null, null],
       [null, null],
+    ]);
+    assert.deepEqual(closed.cards, [
+      [{ card: 'TO', reason: null }],
+      [{ card: 'A', reason: 'Demora' }],
     ]);
 
     await adjust([11, 7]);
@@ -852,6 +872,11 @@ describe('Transmisión: el resultado pasa al torneo', () => {
     const { summary } = await official(0);
     assert.equal(summary.finished, true);
     assert.equal(summary.winner, 0);
+
+    // With the match over, a card taken out goes to the tournament at once.
+    const removed = await call('DELETE', `${mesa(3)}/partido/tarjetas/0/TO`);
+    assert.equal(saved(removed.data)?.ok, true);
+    assert.deepEqual((await official(0)).cards, [[], [{ card: 'A', reason: 'Demora' }]]);
   });
 
   it('el − que reabre el partido también lo corrige en el torneo', async () => {
