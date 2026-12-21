@@ -86,10 +86,12 @@ export async function publicTournament(code: string): Promise<PublicTournament> 
   const tournament = findTournament(slug);
   if (!tournament) throw new HttpError(404, GONE);
   // Players are inside groups, brackets, pairs and teams too: the private fields go
-  // wherever they are.
-  const json = JSON.stringify(tournamentView(tournament), (key, value: unknown) =>
-    PRIVATE_FIELDS.has(key) ? undefined : value,
-  );
+  // wherever they are. A card's reason (the umpire's note) stays with the organizer: the
+  // public page shows the card alone.
+  const json = JSON.stringify(tournamentView(tournament), (key, value: unknown) => {
+    if (key === 'reason') return null;
+    return PRIVATE_FIELDS.has(key) ? undefined : value;
+  });
   return JSON.parse(json) as PublicTournament;
 }
 

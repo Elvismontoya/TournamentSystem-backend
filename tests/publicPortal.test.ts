@@ -133,6 +133,44 @@ describe('Página pública del torneo (QR)', () => {
     assert.ok(Array.isArray(page.data.categories));
   });
 
+  it('las tarjetas se ven sin la razón del árbitro', async () => {
+    for (const name of ['Mario Díaz', 'Pablo Ruiz']) {
+      const added = await call('POST', `${slug}/participantes`, {
+        name,
+        delegation: 'Club Sur',
+        ranking: null,
+        gender: 'M',
+        category: 'U15',
+      });
+      assert.equal(added.status, 201);
+    }
+    const view = await call('GET', slug);
+    const category = (view.data.categories as { name: string }[])[0]?.name ?? '';
+    const stage = `${slug}/categorias/${encodeURIComponent(category)}`;
+    assert.equal((await call('POST', `${stage}/grupos/sorteo`, { groupSize: 3 })).status, 200);
+    const given = await call('PUT', `${stage}/tarjetas`, {
+      phase: 'groups',
+      groupIndex: 0,
+      matchIndex: 0,
+      side: 0,
+      cards: [{ card: 'A', reason: 'Lanzó la raqueta' }, 'TO'],
+    });
+    assert.equal(given.status, 200);
+
+    const page = await call('GET', `/publico/${code}`, undefined, '');
+    assert.equal(page.text.includes('Lanzó la raqueta'), false);
+    const groups =
+      (
+        page.data.categories as {
+          groupStage: { groups: { matches: { cards: unknown[][] }[] }[] };
+        }[]
+      ).at(0)?.groupStage.groups ?? [];
+    assert.deepEqual(groups.at(0)?.matches.at(0)?.cards.at(0), [
+      { card: 'A', reason: null },
+      { card: 'TO', reason: null },
+    ]);
+  });
+
   it('los marcadores en vivo, sin el enlace del árbitro', async () => {
     assert.deepEqual((await call('GET', `/publico/${code}/mesas`, undefined, '')).data, []);
     assert.equal((await call('PUT', `/transmision/abierto-publico/mesas/1`)).status, 200);
