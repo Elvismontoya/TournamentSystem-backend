@@ -594,6 +594,33 @@ export function openBoard(target: Target): Promise<BoardView> {
   return change(target, () => Promise.resolve(null), true);
 }
 
+const IN_PLAY =
+  'La mesa tiene un partido en juego: termínalo o sácalo del aire antes de dejar de transmitirla.';
+
+/**
+ * Stops broadcasting a table (opened by mistake, or no longer used): its scoreboard goes with
+ * its matches, «Terminados» included, and its overlay and referee links stop working (the
+ * overlay and the public page are told: no scoreboard). What its matches already wrote in the
+ * tournament stays there. Not while a match with points is being played on it. A table that
+ * isn't broadcast is left as it is.
+ */
+export async function closeBoard(slug: string, user: User, table: number): Promise<void> {
+  const tournament = await broadcastTournament(slug, user);
+  checkTable(tournament, table);
+  const board = await repo.boardAt(tournament.id, table, true);
+  if (!board) return;
+  const current = (await repo.matchesOf(board.id)).find((match) => match.id === board.onAir);
+  if (current) {
+    const state = stateOf(current, await eventsNow(current));
+    const scored = state.sets.length > 0 || state.points[0] + state.points[1] > 0;
+    if (scored && !state.finished) throw new HttpError(409, IN_PLAY);
+  }
+  await repo.deleteBoard(board.id);
+  afterCommit(() => {
+    boardChanged(board.code);
+  });
+}
+
 function name(value: string, field: string): string {
   const text = value.trim();
   if (text.length === 0) throw new HttpError(400, `Falta ${field}.`);

@@ -30,6 +30,9 @@ broadcastRouter.get(`${tournament}/torneo`, controller.tournamentForBroadcast);
 broadcastRouter.get(tournament, controller.getBroadcast);
 // The table's scoreboard (created, with its code, the first time).
 broadcastRouter.put(table, controller.openBoard);
+// Stop broadcasting the table (opened by mistake): its scoreboard goes, with its matches and
+// links; what they wrote in the tournament stays. Not while a match is being played on it.
+broadcastRouter.delete(table, controller.closeBoard);
 // A new public code, or a new referee link (the old ones stop working); the referee link taken
 // away; and a new referee link for every table (e.g. each morning). The referee links also stop
 // working at midnight of the tournament's last day.

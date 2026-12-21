@@ -245,6 +245,11 @@ export async function insertBoard(
   return row;
 }
 
+/** Deletes a table's scoreboard, with its matches and their events (ON DELETE CASCADE). */
+export async function deleteBoard(boardId: string): Promise<void> {
+  await sql().query('DELETE FROM marcadores WHERE id = $1', [boardId]);
+}
+
 export async function setBoardCode(boardId: string, code: string): Promise<void> {
   await sql().query('UPDATE marcadores SET codigo = $2 WHERE id = $1', [boardId, code]);
 }

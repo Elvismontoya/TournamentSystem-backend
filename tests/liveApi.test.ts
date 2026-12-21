@@ -431,6 +431,25 @@ describe('Transmisión: marcador de una mesa', () => {
       400,
     );
   });
+
+  it('dejar de transmitir la mesa la borra con sus partidos, pero no con uno en juego', async () => {
+    const opened = board((await call('PUT', mesa(4))).data);
+    await call('POST', `${mesa(4)}/partidos`, { players: [['A'], ['B']] });
+    await call('PUT', `${mesa(4)}/partido/saque`, { side: 0 });
+    await call('POST', `${mesa(4)}/partido/eventos`, { type: 'point', side: 0 });
+    const stop = () =>
+      fetch(`${api}${mesa(4)}`, { method: 'DELETE', headers: { Authorization: auth } });
+    // A match with points on air: first it ends or goes off the air.
+    assert.equal((await stop()).status, 409);
+    assert.equal((await call('DELETE', mesa(4), undefined, otherAuth)).status, 404);
+    await call('DELETE', `${mesa(4)}/partido`);
+    assert.equal((await stop()).status, 204);
+    const boards = (await call('GET', `/transmision/${slug}`)).data.boards as Board[];
+    assert.ok(!boards.some((item) => item.table === 4));
+    // Its overlay's code stops working; a table not broadcast is left as it is.
+    assert.equal((await call('GET', `/vivo/${opened.code}`, undefined, '')).status, 404);
+    assert.equal((await stop()).status, 204);
+  });
 });
 
 describe('Transmisión: encargados (enlace del organizador)', () => {

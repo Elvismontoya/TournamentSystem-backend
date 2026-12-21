@@ -85,6 +85,11 @@ export const openBoard: RequestHandler = async (request, response) => {
   response.json(await service.openBoard(await target(request, response)));
 };
 
+export const closeBoard: RequestHandler = async (request, response) => {
+  await service.closeBoard(slug(request), currentUser(response), table(request));
+  response.sendStatus(204);
+};
+
 function players(value: unknown): [string[], string[]] {
   if (!Array.isArray(value) || value.length !== 2) {
     throw new HttpError(400, '«players» debe tener los jugadores de los dos lados.');
