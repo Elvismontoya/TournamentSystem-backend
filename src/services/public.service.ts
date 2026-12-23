@@ -67,8 +67,8 @@ export async function publicTournaments(): Promise<PublicListing[]> {
 const GONE =
   'Este enlace del torneo no existe o ya no está activo: pide el nuevo a la organización.';
 
-/** The tournament as the public page shows it. */
-export type PublicTournament = SharedTournamentView;
+/** The tournament as the public page shows it: without its internal id either (its link is its code). */
+export type PublicTournament = Omit<SharedTournamentView, 'id'>;
 
 async function slugOf(code: string): Promise<string> {
   const slug = await repo.slugByPublicCode(code);
@@ -82,7 +82,10 @@ export async function publicTournament(code: string): Promise<PublicTournament> 
   await preloadTournament(slug, false);
   const tournament = findTournament(slug);
   if (!tournament) throw new HttpError(404, GONE);
-  return sharedView(tournament);
+  const view = sharedView(tournament);
+  return Object.fromEntries(
+    Object.entries(view).filter(([key]) => key !== 'id'),
+  ) as PublicTournament;
 }
 
 /** The live scoreboards of the tournament of a public link. */

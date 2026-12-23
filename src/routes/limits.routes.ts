@@ -1,7 +1,7 @@
 // The attempt limits of the API, mounted at /api BEFORE the request's transaction (app.ts): each
 // attempt is counted on its own, so it stays counted even when the request fails. A request
 // within the limit goes on to its route (routes/index.ts).
-import { Router, type Request } from 'express';
+import { Router, type Request, type RequestHandler } from 'express';
 import type { Database } from '../db/database.ts';
 import { rateLimit, type Limit } from '../middleware/rateLimit.ts';
 
@@ -11,8 +11,13 @@ function ipAndEmail(request: Request): string {
   return `${request.ip ?? ''}|${typeof email === 'string' ? email.trim().toLowerCase() : ''}`;
 }
 
-export function limitsRouter(db: Database): Router {
+/** `publicReads`: the limit of the public pages' reads (in memory, middleware/readLimit.ts). */
+export function limitsRouter(db: Database, publicReads: RequestHandler): Router {
   const router = Router();
+  // The public pages, read without a session: the tournaments' list and each one by its link,
+  // and the tables' scoreboards (the overlay, the portal).
+  router.use('/publico', publicReads);
+  router.use('/vivo', publicReads);
   const limit = (options: Limit) => rateLimit(db, options);
 
   // Logging in: 10 tries every 15 minutes per IP and email, enough to mistype, not to guess;

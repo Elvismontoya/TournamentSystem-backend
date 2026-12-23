@@ -5,6 +5,7 @@ import { streamBoard } from './controllers/live.controller.ts';
 import { unitOfWork } from './db/context.ts';
 import type { Database } from './db/database.ts';
 import { HttpError } from './httpError.ts';
+import { readLimit } from './middleware/readLimit.ts';
 import { apiRouter } from './routes/index.ts';
 import { limitsRouter } from './routes/limits.routes.ts';
 
@@ -111,13 +112,18 @@ export function createApp(db: Database) {
     );
   });
 
+  // The public reads (the tournament by its link, the scoreboards, their streams): one count per
+  // client for all of them. ~2 reads a minute per open page (it refreshes every 30 s), so 600
+  // a minute lets some 300 people share one IP (the venue's WiFi).
+  const publicReads = readLimit({ max: 600 });
+
   // A live scoreboard's changes (Transmisión: the overlay, the public page). Open for hours, so
   // outside a request's transaction: each send reads in its own short one.
-  app.get('/api/vivo/:code/eventos', streamBoard(db));
+  app.get('/api/vivo/:code/eventos', publicReads, streamBoard(db));
 
   // The attempt limits count first, each on its own (routes/limits.routes.ts). Then each request
   // runs in a transaction; its answer goes out once its changes are committed (db/context.ts).
-  app.use('/api', limitsRouter(db), unitOfWork(db), apiRouter);
+  app.use('/api', limitsRouter(db, publicReads), unitOfWork(db), apiRouter);
 
   app.use((_request, response) => {
     response.status(404).json({ error: 'Ruta no encontrada.' });

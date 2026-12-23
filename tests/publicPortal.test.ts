@@ -128,6 +128,8 @@ describe('Página pública del torneo (QR)', () => {
       ['Luis Campos'],
     );
     assert.equal(page.text.includes('document'), false);
+    // Nor its internal id (the organizer's routes go by it).
+    assert.equal('id' in page.data, false);
     assert.equal(page.text.includes('1023456'), false);
     assert.equal('ownerId' in page.data, false);
     assert.ok(Array.isArray(page.data.categories));
