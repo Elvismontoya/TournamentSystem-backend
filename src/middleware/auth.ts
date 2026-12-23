@@ -1,20 +1,23 @@
 // Who is asking. `authenticate` reads the session (if any) for every request; `requireAuth`
-// lets through only logged-in organizers, and `requireOwner` only the owner of the tournament
-// in the URL. Seeing or changing a tournament needs both. Someone else's tournament answers
-// as if it didn't exist (404): the answer doesn't tell which tournaments there are.
+// lets through only logged-in accounts, `requireOrganizer` only those that can create
+// tournaments (an active subscription, or the superuser), `requireSuperuser` only the
+// superuser, and `requireOwner` only the owner of the tournament in the URL (or the superuser).
+// Someone else's tournament answers as if it didn't exist (404): the answer doesn't tell which
+// tournaments there are. A tournament whose owner has no active subscription is read only.
 
 import type { RequestHandler, Response } from 'express';
 import { currentWork } from '../db/context.ts';
 import { HttpError } from '../httpError.ts';
-import type { User } from '../models/user.ts';
+import { canOrganize, type User } from '../models/user.ts';
 import { findTournament } from '../repositories/tournament.repository.ts';
+import { checkEditable, NEEDS_SUBSCRIPTION, NO_SUBSCRIPTION } from '../services/access.service.ts';
 import { sessionUser } from '../services/auth.service.ts';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Locals {
-      /** The logged-in organizer, if the request has a valid session. */
+      /** The logged-in account, if the request has a valid session. */
       user?: User;
       /** The session's token (to log out). */
       token?: string;
@@ -40,7 +43,7 @@ export const authenticate: RequestHandler = async (request, response, next) => {
   next();
 };
 
-/** The logged-in organizer (after requireAuth). */
+/** The logged-in account (after requireAuth). */
 export function currentUser(response: Response): User {
   const { user } = response.locals;
   if (!user) throw new HttpError(401, 'Inicia sesión para continuar.');
@@ -54,9 +57,32 @@ export const requireAuth: RequestHandler = (_request, response, next) => {
   next();
 };
 
-export const requireOwner: RequestHandler = (request, response, next) => {
+/** Only an account that can create tournaments (after requireAuth). */
+export const requireOrganizer: RequestHandler = (_request, response, next) => {
+  if (!canOrganize(currentUser(response))) {
+    throw new HttpError(403, NEEDS_SUBSCRIPTION, undefined, NO_SUBSCRIPTION);
+  }
+  next();
+};
+
+/** Only the superuser (after requireAuth). Anyone else gets a 404: no such page. */
+export const requireSuperuser: RequestHandler = (_request, response, next) => {
+  if (!currentUser(response).superuser) throw new HttpError(404, 'No encontrado.');
+  next();
+};
+
+/** A change to a tournament (deleting it is always allowed: the owner's data is the owner's). */
+const changes = (method: string, path: string) =>
+  method !== 'GET' && method !== 'HEAD' && !(method === 'DELETE' && path === '/');
+
+export const requireOwner: RequestHandler = async (request, response, next) => {
   const user = currentUser(response);
   const tournament = findTournament(String(request.params.tournamentId));
-  if (tournament?.ownerId !== user.id) throw new HttpError(404, 'Torneo no encontrado.');
+  if (!tournament || (tournament.ownerId !== user.id && !user.superuser)) {
+    throw new HttpError(404, 'Torneo no encontrado.');
+  }
+  // The path inside the tournament: "/" is the tournament itself.
+  const inside = request.path.replace(/^\/[^/]+/, '') || '/';
+  if (changes(request.method, inside)) await checkEditable(tournament.ownerId, user);
   next();
 };

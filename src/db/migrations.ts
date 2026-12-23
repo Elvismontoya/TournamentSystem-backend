@@ -1138,6 +1138,45 @@ SELECT id, 'sub-9', 'U9', 9, 1 FROM deportes WHERE codigo = 'tenis-de-mesa'
 ON CONFLICT DO NOTHING;
 `;
 
+/**
+ * Roles. Every account is a «visor» (sees, and runs the broadcasts shared with it) unless it has
+ * an active subscription («organizador»: creates and changes its tournaments) or is the
+ * «superusuario» (the platform's owner: only set here, in the database, never by the API).
+ * A subscription is one row per grant (the history stays): active while «desde» has come and
+ * «hasta» hasn't (null: it never ends). Ending one early sets its «hasta» to now. Once none is
+ * active, the account's tournaments are read only (their public page stays).
+ *
+ * The accounts that already have tournaments stay organizers: a subscription without end.
+ */
+const ROLES = `
+ALTER TABLE usuarios ADD COLUMN superusuario boolean NOT NULL DEFAULT false;
+
+CREATE TYPE plan_suscripcion   AS ENUM ('mensual', 'anual', 'sin_vencimiento');
+CREATE TYPE origen_suscripcion AS ENUM ('inicial', 'manual', 'pasarela');
+
+CREATE TABLE suscripciones (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  usuario_id   uuid NOT NULL REFERENCES usuarios ON DELETE CASCADE,
+  plan         plan_suscripcion NOT NULL,
+  desde        timestamptz NOT NULL DEFAULT now(),
+  hasta        timestamptz,
+  origen       origen_suscripcion NOT NULL,
+  -- The superuser who activated it by hand (null: given at the start, or paid).
+  otorgada_por uuid REFERENCES usuarios ON DELETE SET NULL,
+  -- The gateway's payment, once there is one.
+  referencia   text CHECK (char_length(referencia) BETWEEN 1 AND 200),
+  creada       timestamptz NOT NULL DEFAULT now(),
+  CHECK (plan = 'sin_vencimiento' OR hasta IS NOT NULL),
+  CHECK (hasta IS NULL OR hasta >= desde)
+);
+CREATE INDEX suscripciones_usuario ON suscripciones (usuario_id, hasta);
+
+INSERT INTO suscripciones (usuario_id, plan, origen)
+SELECT DISTINCT organizador_id, 'sin_vencimiento'::plan_suscripcion,
+       'inicial'::origen_suscripcion
+FROM torneos;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'modelo relacional', sql: SCHEMA },
   { version: 2, name: 'límites de intentos', sql: ATTEMPTS },
@@ -1177,6 +1216,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 32, name: 'diseño del overlay', sql: OVERLAY_DESIGN },
   { version: 33, name: 'más opciones del overlay', sql: OVERLAY_STYLE },
   { version: 34, name: 'categoría U9', sql: U9_CATEGORY },
+  { version: 35, name: 'roles y suscripciones', sql: ROLES },
 ];
 
 /** What the migrations need from the database. */

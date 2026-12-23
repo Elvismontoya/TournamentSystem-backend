@@ -6,6 +6,11 @@ import { promisify } from 'node:util';
 import { accountSeeds } from '../data/accounts.ts';
 import { sql } from '../db/context.ts';
 import type { User } from '../models/user.ts';
+import {
+  activeSubscriptionColumn,
+  everSubscribed,
+  grantSubscription,
+} from './subscription.repository.ts';
 
 // scrypt runs on libuv's thread pool (asynchronous): working out a hash doesn't stop the server
 // from answering other requests meanwhile.
@@ -41,8 +46,8 @@ export function decoyHash(): Promise<string> {
   return decoy;
 }
 
-const COLUMNS =
-  'id, nombre AS name, email, password_hash AS "passwordHash", verificado AS verified';
+const COLUMNS = `id, nombre AS name, email, password_hash AS "passwordHash", verificado AS verified,
+  superusuario AS superuser, ${activeSubscriptionColumn('usuarios.id')} AS subscription`;
 
 async function one(where: string, value: string): Promise<User | undefined> {
   const users = await sql().query<User>(`SELECT ${COLUMNS} FROM usuarios WHERE ${where}`, [value]);
@@ -53,9 +58,11 @@ export const findUser = (id: string) => one('id = $1::uuid', id);
 
 export const findUserByEmail = (email: string) => one('email = $1', email.trim().toLowerCase());
 
-/** A new account (from the sign-up form): gets its id and is saved. */
-export async function createUser(account: Omit<User, 'id'>): Promise<User> {
-  const user: User = { id: randomUUID(), ...account };
+/** A new account (from the sign-up form): gets its id and is saved, as a «visor». */
+export async function createUser(
+  account: Omit<User, 'id' | 'superuser' | 'subscription'>,
+): Promise<User> {
+  const user: User = { id: randomUUID(), ...account, superuser: false, subscription: null };
   await sql().query(
     `INSERT INTO usuarios (id, nombre, email, password_hash, verificado)
      VALUES ($1, $2, $3, $4, $5)`,
@@ -64,7 +71,7 @@ export async function createUser(account: Omit<User, 'id'>): Promise<User> {
   return user;
 }
 
-/** Saves an account's changes (name, password, email confirmed). */
+/** Saves an account's changes (name, password, email confirmed): never its role. */
 export async function saveUser(user: User): Promise<void> {
   await sql().query(
     `UPDATE usuarios SET nombre = $2, email = $3, password_hash = $4, verificado = $5
@@ -88,8 +95,9 @@ export async function recordTermsAccepted(userId: string, version: string): Prom
  * Creates the fixed accounts (ACCOUNTS) that don't exist yet, by email. One that already exists
  * is left as it is: its organizer may have changed its name or password since (Mi perfil, or a
  * new password by email), and a restart must not bring the old one back. A fixed account's
- * email is the organizer's own: it doesn't need confirming. Returns the first one (the example
- * tournament's owner).
+ * email is the organizer's own: it doesn't need confirming. The fixed accounts are the
+ * platform's own: one that never had a subscription gets one without end (one the superuser
+ * ended stays ended). Returns the first one (the example tournament's owner).
  */
 export async function seedAccounts(): Promise<User> {
   const seeded: User[] = [];
@@ -115,6 +123,10 @@ export async function seedAccounts(): Promise<User> {
       await saveUser(existing);
     }
     seeded.push(existing);
+  }
+  for (const account of seeded) {
+    if (await everSubscribed(account.id)) continue;
+    await grantSubscription(account.id, 'sin_vencimiento', 'inicial', null);
   }
   const first = seeded.at(0);
   if (!first) throw new Error('No hay cuentas de organizador.');

@@ -1,11 +1,13 @@
 // Routes: only map URL + method to a controller. Mounted at /api/torneos.
-// Every tournament is private: "Mis torneos" and creating one need a session, and seeing or
-// changing a tournament needs to be its owner (middleware/auth.ts). Its public page for players
+// Every tournament is private: "Mis torneos" needs a session, creating one an active
+// subscription (or being the superuser), and seeing or changing a tournament needs to be its
+// owner or the superuser (middleware/auth.ts). Once its owner's subscription ends, it is read
+// only (it can still be deleted). Its public page for players
 // and spectators (by a link the owner makes here) is in public.routes.ts.
 import { Router } from 'express';
 import * as publicController from '../controllers/public.controller.ts';
 import * as controller from '../controllers/tournaments.controller.ts';
-import { requireAuth, requireOwner } from '../middleware/auth.ts';
+import { requireAuth, requireOrganizer, requireOwner } from '../middleware/auth.ts';
 import { preloadTournament } from '../repositories/tournament.repository.ts';
 
 export const tournamentsRouter = Router();
@@ -21,11 +23,11 @@ tournamentsRouter.param('tournamentId', (request, _response, next, slug: string)
 const base = '/:tournamentId';
 /** Each category plays its own competition: groups and bracket go under its name. */
 const stage = `${base}/categorias/:category`;
-/** Only the tournament's owner, logged in. */
+/** Only the tournament's owner (or the superuser), logged in. */
 const owner = [requireAuth, requireOwner];
 
 tournamentsRouter.get('/', requireAuth, controller.listTournaments);
-tournamentsRouter.post('/', requireAuth, controller.createTournament);
+tournamentsRouter.post('/', requireAuth, requireOrganizer, controller.createTournament);
 tournamentsRouter.get(base, owner, controller.getTournament);
 tournamentsRouter.delete(base, owner, controller.deleteTournament);
 

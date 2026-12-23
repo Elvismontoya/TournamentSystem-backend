@@ -33,7 +33,8 @@ modality) → `grupos`, `cuadros`, `partidos` (with `sets` and `tarjetas`); `ins
 `delegaciones` per tournament, `parejas` (→ `pareja_integrantes`) for doubles and mixed
 doubles, and `equipos` (→ `equipo_integrantes`) for teams, whose encounters keep `alineaciones`,
 `alineacion_dobles` and `juegos` (with `juego_sets` and `juego_tarjetas`); `programa_dias` → `programa_filas` → `programa_celdas`; catalogs (`deportes`,
-`formatos`, `modalidades`, `categorias`); accounts (`usuarios`, `sesiones`, `tokens_cuenta`);
+`formatos`, `modalidades`, `categorias`); accounts (`usuarios`, `sesiones`, `tokens_cuenta`,
+`suscripciones`);
 `intentos` (attempt limits); and `eventos` (who changed which result, schedule or cards).
 
 Individual plays groups, then the bracket (its positions are group qualifiers). Doubles and
@@ -135,6 +136,29 @@ A pair's `category` is chosen by hand: any of the tournament's, never younger th
 player's own one. Without it, a new pair plays that older category, and a changed pair keeps
 its own (raised if a new player is older). Pairs formed from the DB/DX labels play their
 players' category. A team's `category` works the same way (the oldest of its players').
+
+### Roles and subscriptions
+
+A new account is a **visor**: it sees, and runs the broadcasts shared with it. With an active
+subscription (`suscripciones`: `mensual`, `anual` or `sin_vencimiento`) it is an
+**organizador**: `POST /api/torneos` needs one (else 403, code `sin-suscripcion`). Once it
+ends, the account's tournaments are read only for everyone (owner, broadcasters, referees: 403,
+code `solo-lectura`); they can still be read and deleted, and their public page stays. The
+**superusuario** (`usuarios.superusuario`, set only in the database:
+`UPDATE usuarios SET superusuario = true WHERE email = '…'`) opens and changes any tournament,
+and activates subscriptions by hand until the payment gateway:
+
+| Method | Route (`/api/admin`, superuser only; anyone else 404) | Body / query                   |
+| ------ | ----------------------------------------------------- | ------------------------------ |
+| GET    | `/`                                                   | — (the platform's totals)      |
+| GET    | `/cuentas`                                            | `?buscar=&rol=&pagina=`        |
+| POST   | `/cuentas/:userId/suscripcion`                        | `{ plan }` (a renewal adds on) |
+| DELETE | `/cuentas/:userId/suscripcion`                        | — (ends it now)                |
+| GET    | `/torneos`                                            | `?buscar=&pagina=`             |
+
+The accounts that had tournaments before (migration 35) and the fixed accounts (`ACCOUNTS`)
+that never had one get a subscription without end. `GET /api/sesion` gives the account's
+`role` and `subscription`.
 
 Plus `GET /api/health`: `{ status: 'ok', database: 'ok' }` once the database answers a query,
 503 if it doesn't within 5 s (for the host's health check). Errors answer `{ error, details? }`

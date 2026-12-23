@@ -3,6 +3,7 @@
 import { Router } from 'express';
 import { authenticate } from '../middleware/auth.ts';
 import { accountRouter } from './account.routes.ts';
+import { adminRouter } from './admin.routes.ts';
 import { authRouter } from './auth.routes.ts';
 import { broadcastRouter, publicLiveRouter, refereeRouter } from './live.routes.ts';
 import { publicRouter } from './public.routes.ts';
@@ -22,3 +23,5 @@ apiRouter.use('/arbitro', refereeRouter);
 apiRouter.use('/vivo', publicLiveRouter);
 // The tournament's public page (the QR for players and spectators), read only.
 apiRouter.use('/publico', publicRouter);
+// The superuser's panel: every account and tournament, and the subscriptions by hand.
+apiRouter.use('/admin', adminRouter);

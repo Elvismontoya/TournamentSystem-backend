@@ -27,6 +27,7 @@ import type { MatchCard } from '../models/tournament.ts';
 import type { User } from '../models/user.ts';
 import * as repo from '../repositories/live.repository.ts';
 import { findTournament, preloadTournament } from '../repositories/tournament.repository.ts';
+import { checkEditable, tournamentEditable } from './access.service.ts';
 import { setResultFromBoard, type BoardResult } from './tournament.service.ts';
 import { sharedView, type SharedTournamentView } from './tournament.view.ts';
 import { boardChanged } from './liveHub.ts';
@@ -125,8 +126,13 @@ export interface SavedResult {
 
 export interface BroadcastView {
   tournament: string;
-  /** The account is the tournament's organizer, or one of its broadcasters. */
+  /** The account is the tournament's organizer (or the superuser), or one of its broadcasters. */
   role: 'organizer' | 'broadcaster';
+  /**
+   * The organizer's subscription isn't active: the broadcast can be seen, not changed (nor
+   * scored by the referees).
+   */
+  readOnly: boolean;
   /** Tables of the tournament. */
   tables: number;
   /** The tables with a scoreboard, in order. */
@@ -160,10 +166,20 @@ const newCode = (): string => randomBytes(12).toString('base64url');
 
 const NOT_FOUND = 'Torneo no encontrado.';
 
-/** The tournament, if the account is its organizer (else a 404, as the rest of the API). */
-async function ownTournament(slug: string, user: User): Promise<repo.LiveTournament> {
+/**
+ * The tournament, if the account is its organizer or the superuser (else a 404, as the rest of
+ * the API). `change`: to change it (a 403 once the organizer's subscription isn't active).
+ */
+async function ownTournament(
+  slug: string,
+  user: User,
+  change = false,
+): Promise<repo.LiveTournament> {
   const tournament = await repo.liveTournament(slug);
-  if (tournament?.ownerId !== user.id) throw new HttpError(404, NOT_FOUND);
+  if (!tournament || (tournament.ownerId !== user.id && !user.superuser)) {
+    throw new HttpError(404, NOT_FOUND);
+  }
+  if (change) await checkEditable(tournament.ownerId, user);
   return tournament;
 }
 
@@ -171,10 +187,19 @@ async function ownTournament(slug: string, user: User): Promise<repo.LiveTournam
  * The tournament, if the account runs its broadcast: one of its broadcasters, or its organizer
  * (who can do it too). Anyone else gets a 404: the answer doesn't tell which tournaments exist.
  */
-async function broadcastTournament(slug: string, user: User): Promise<repo.LiveTournament> {
+async function broadcastTournament(
+  slug: string,
+  user: User,
+  change = false,
+): Promise<repo.LiveTournament> {
   const tournament = await repo.liveTournament(slug);
   if (!tournament) throw new HttpError(404, NOT_FOUND);
-  if (tournament.ownerId === user.id || (await repo.isBroadcaster(tournament.id, user.id))) {
+  if (
+    tournament.ownerId === user.id ||
+    user.superuser ||
+    (await repo.isBroadcaster(tournament.id, user.id))
+  ) {
+    if (change) await checkEditable(tournament.ownerId, user);
     return tournament;
   }
   throw new HttpError(404, NOT_FOUND);
@@ -202,14 +227,14 @@ export async function getAccess(slug: string, user: User): Promise<BroadcastAcce
 
 /** A new broadcast link: the one shared before stops working (those who joined stay). */
 export async function renewInvite(slug: string, user: User): Promise<BroadcastAccess> {
-  const tournament = await ownTournament(slug, user);
+  const tournament = await ownTournament(slug, user, true);
   await repo.setInviteCode(tournament.id, newCode());
   return accessView(tournament);
 }
 
 /** No broadcast link: nobody new can join (those who joined stay). */
 export async function removeInvite(slug: string, user: User): Promise<BroadcastAccess> {
-  const tournament = await ownTournament(slug, user);
+  const tournament = await ownTournament(slug, user, true);
   await repo.setInviteCode(tournament.id, null);
   return accessView(tournament);
 }
@@ -219,7 +244,7 @@ export async function removeBroadcaster(
   user: User,
   userId: string,
 ): Promise<BroadcastAccess> {
-  const tournament = await ownTournament(slug, user);
+  const tournament = await ownTournament(slug, user, true);
   if (!(await repo.removeBroadcaster(tournament.id, userId))) {
     throw new HttpError(404, 'Esa cuenta no está en la transmisión del torneo.');
   }
@@ -419,7 +444,8 @@ export async function getBroadcast(slug: string, user: User): Promise<BroadcastV
   const boards = await repo.boardsOf(tournament.id);
   return {
     tournament: tournament.name,
-    role: tournament.ownerId === user.id ? 'organizer' : 'broadcaster',
+    role: tournament.ownerId === user.id || user.superuser ? 'organizer' : 'broadcaster',
+    readOnly: !(await tournamentEditable(tournament.ownerId, user)),
     tables: tournament.tables,
     boards: await Promise.all(boards.map((board) => boardView(board, tournament.name, true, true))),
     refereeClosedAfter: refereeLinksClosedAfter(tournament),
@@ -436,7 +462,7 @@ export async function setOverlay(
   user: User,
   design: OverlayDesign,
 ): Promise<OverlayDesign> {
-  const tournament = await broadcastTournament(slug, user);
+  const tournament = await broadcastTournament(slug, user, true);
   await repo.saveOverlay(tournament.id, design);
   const boards = await repo.boardsOf(tournament.id);
   afterCommit(() => {
@@ -467,7 +493,7 @@ export interface Target {
 
 /** A table of the tournament, for one of its broadcasters (or its organizer). */
 export async function broadcastTarget(slug: string, user: User, table: number): Promise<Target> {
-  const tournament = await broadcastTournament(slug, user);
+  const tournament = await broadcastTournament(slug, user, true);
   return { tournament, board: await boardFor(tournament, table), referee: false };
 }
 
@@ -511,6 +537,7 @@ async function refereeBoardOf(
 /** The table of a referee link, to change its scoreboard (locked). */
 export async function refereeTarget(code: string): Promise<Target> {
   const { board, tournament } = await refereeBoardOf(code, true);
+  await checkEditable(tournament.ownerId, null);
   return { tournament, board, referee: true };
 }
 
@@ -641,7 +668,7 @@ const IN_PLAY =
  * isn't broadcast is left as it is.
  */
 export async function closeBoard(slug: string, user: User, table: number): Promise<void> {
-  const tournament = await broadcastTournament(slug, user);
+  const tournament = await broadcastTournament(slug, user, true);
   checkTable(tournament, table);
   const board = await repo.boardAt(tournament.id, table, true);
   if (!board) return;
@@ -964,7 +991,7 @@ export function removeRefereeCode(target: Target): Promise<BoardView> {
  * old one stops working, the ones taken away too get a new one.
  */
 export async function renewAllRefereeCodes(slug: string, user: User): Promise<BroadcastView> {
-  const tournament = await broadcastTournament(slug, user);
+  const tournament = await broadcastTournament(slug, user, true);
   for (const board of await repo.boardsOf(tournament.id)) {
     await repo.setBoardRefereeCode(board.id, newCode());
   }
