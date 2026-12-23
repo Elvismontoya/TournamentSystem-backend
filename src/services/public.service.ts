@@ -11,7 +11,7 @@ import { HttpError } from '../httpError.ts';
 import * as repo from '../repositories/public.repository.ts';
 import { findTournament, preloadTournament } from '../repositories/tournament.repository.ts';
 import { publicBoardsOf, type BoardView } from './live.service.ts';
-import { tournamentView, type TournamentView } from './tournament.view.ts';
+import { sharedView, type SharedTournamentView } from './tournament.view.ts';
 
 /** The tournament's public link: its code, or null (not public). */
 export interface PublicLink {
@@ -67,11 +67,8 @@ export async function publicTournaments(): Promise<PublicListing[]> {
 const GONE =
   'Este enlace del torneo no existe o ya no está activo: pide el nuevo a la organización.';
 
-/** What only the organizer sees: never in the public page. */
-const PRIVATE_FIELDS = new Set(['document', 'ownerId']);
-
 /** The tournament as the public page shows it. */
-export type PublicTournament = Omit<TournamentView, 'ownerId'>;
+export type PublicTournament = SharedTournamentView;
 
 async function slugOf(code: string): Promise<string> {
   const slug = await repo.slugByPublicCode(code);
@@ -85,14 +82,7 @@ export async function publicTournament(code: string): Promise<PublicTournament> 
   await preloadTournament(slug, false);
   const tournament = findTournament(slug);
   if (!tournament) throw new HttpError(404, GONE);
-  // Players are inside groups, brackets, pairs and teams too: the private fields go
-  // wherever they are. A card's reason (the umpire's note) stays with the organizer: the
-  // public page shows the card alone.
-  const json = JSON.stringify(tournamentView(tournament), (key, value: unknown) => {
-    if (key === 'reason') return null;
-    return PRIVATE_FIELDS.has(key) ? undefined : value;
-  });
-  return JSON.parse(json) as PublicTournament;
+  return sharedView(tournament);
 }
 
 /** The live scoreboards of the tournament of a public link. */

@@ -938,3 +938,23 @@ export function drawPreview(
       .map((size) => ({ size, pairs: [...pairingsFor(size)] })),
   };
 }
+
+/** What only the organizer sees: the players' documents and the owner's account. */
+const PRIVATE_FIELDS = new Set(['document', 'ownerId']);
+
+/** The tournament as anyone but its organizer gets it (see `sharedView`). */
+export type SharedTournamentView = Omit<TournamentView, 'ownerId'>;
+
+/**
+ * The tournament for everyone who isn't its organizer (the public page, the broadcast's team,
+ * the referee's link): without the players' documents nor the owner's account, wherever they
+ * are (groups, brackets, pairs and teams carry players too), and each card without its reason
+ * (the umpire's note).
+ */
+export function sharedView(tournament: Tournament): SharedTournamentView {
+  const json = JSON.stringify(tournamentView(tournament), (key, value: unknown) => {
+    if (key === 'reason') return null;
+    return PRIVATE_FIELDS.has(key) ? undefined : value;
+  });
+  return JSON.parse(json) as SharedTournamentView;
+}

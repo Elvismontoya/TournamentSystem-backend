@@ -700,6 +700,52 @@ describe('Transmisión: árbitro de la mesa (su enlace, sin sesión)', () => {
     ]);
   });
 
+  it('el torneo llega al árbitro y a los encargados sin documentos ni dueño', async () => {
+    const added = await call('POST', `/torneos/${slug}/participantes`, {
+      name: 'Nico Ríos',
+      gender: 'M',
+      delegation: 'Club',
+      ranking: null,
+      category: 'U15',
+      // Kept as 1098765.
+      document: '1.098.765',
+    });
+    assert.equal(added.status, 201);
+    const code = board((await call('PUT', mesa(2))).data).refereeCode ?? '';
+    // Beto, taken out of the broadcast before, joins it again.
+    const link = await call('POST', `/transmision/${slug}/acceso/enlace`);
+    assert.equal(
+      (await call('POST', '/transmision/unirse', { code: link.data.code }, otherAuth)).status,
+      200,
+    );
+    const seen = [
+      await call('GET', `/arbitro/${code}/torneo`, undefined, ''),
+      await call('GET', `/transmision/${slug}/torneo`, undefined, otherAuth),
+    ];
+    for (const { status, data } of seen) {
+      assert.equal(status, 200);
+      const text = JSON.stringify(data);
+      assert.equal(text.includes('1098765'), false);
+      assert.equal(text.includes('"document"'), false);
+      assert.equal('ownerId' in data, false);
+      // The players still come (the queue's names).
+      assert.ok((data.players as { name: string }[]).some((player) => player.name === 'Nico Ríos'));
+    }
+    // The organizer still sees the document.
+    const own = (await call('GET', `/torneos/${slug}`)).data;
+    assert.ok(JSON.stringify(own).includes('"document":"1098765"'));
+    const { id } = (added.data as { added: { id: string } }).added;
+    assert.equal((await call('DELETE', `/torneos/${slug}/participantes/${id}`)).status, 200);
+    // Beto leaves the broadcast again, as the tests after this one expect.
+    const access = (await call('GET', `/transmision/${slug}/acceso`)).data as {
+      broadcasters: { id: string }[];
+    };
+    for (const { id: broadcaster } of access.broadcasters) {
+      await call('DELETE', `/transmision/${slug}/acceso/transmisores/${broadcaster}`);
+    }
+    await call('DELETE', `/transmision/${slug}/acceso/enlace`);
+  });
+
   it('un enlace de árbitro renovado deja de servir', async () => {
     const old = board((await call('PUT', mesa(2))).data).refereeCode ?? '';
     const renewed = board((await call('POST', `${mesa(2)}/codigo-arbitro`)).data).refereeCode ?? '';

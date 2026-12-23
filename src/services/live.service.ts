@@ -28,7 +28,7 @@ import type { User } from '../models/user.ts';
 import * as repo from '../repositories/live.repository.ts';
 import { findTournament, preloadTournament } from '../repositories/tournament.repository.ts';
 import { setResultFromBoard, type BoardResult } from './tournament.service.ts';
-import { tournamentView, type TournamentView } from './tournament.view.ts';
+import { sharedView, type SharedTournamentView } from './tournament.view.ts';
 import { boardChanged } from './liveHub.ts';
 
 /** Longest name of a player, team, competition or phase on the scoreboard. */
@@ -249,12 +249,16 @@ export function myBroadcasts(user: User): Promise<repo.BroadcastListing[]> {
  * The tournament as its broadcasters see it (read only): its matches, with their table and
  * time, to load the next one of each table. They can't change anything of it.
  */
-export async function tournamentForBroadcast(slug: string, user: User): Promise<TournamentView> {
+export async function tournamentForBroadcast(
+  slug: string,
+  user: User,
+): Promise<SharedTournamentView> {
   await broadcastTournament(slug, user);
   await preloadTournament(slug, false);
   const tournament = findTournament(slug);
   if (!tournament) throw new HttpError(404, NOT_FOUND);
-  return tournamentView(tournament);
+  // Its team isn't the organizer: no documents, no owner, no reasons.
+  return sharedView(tournament);
 }
 
 function checkTable(tournament: repo.LiveTournament, table: number): void {
@@ -1007,10 +1011,11 @@ export async function refereeBoard(code: string): Promise<BoardView> {
 }
 
 /** The tournament, read only, for the referee's queue (the next match of the table). */
-export async function tournamentForReferee(code: string): Promise<TournamentView> {
+export async function tournamentForReferee(code: string): Promise<SharedTournamentView> {
   const { tournament } = await refereeBoardOf(code);
   await preloadTournament(tournament.slug, false);
   const found = findTournament(tournament.slug);
   if (!found) throw new HttpError(404, REFEREE_GONE);
-  return tournamentView(found);
+  // A link opened without a session (the tablet at the table): no documents, no owner.
+  return sharedView(found);
 }
