@@ -269,6 +269,42 @@ describe('Roles y suscripciones', () => {
   });
 });
 
+describe('Confirmar un correo a mano', () => {
+  it('el superusuario confirma una cuenta cuyo enlace no llegó, y entra como visor', async () => {
+    const LATE = { name: 'Tardía', email: 'tardia@roles.test', password: 'clave-tardia-1' };
+    assert.equal(
+      (await call('POST', '/cuenta/registro', { ...LATE, acceptTerms: true })).status,
+      201,
+    );
+    const mail = outbox.findLast((entry) => entry.to === LATE.email);
+    const link = mail && /\/verificar\?token=([0-9a-f]+)/.exec(mail.text)?.[1];
+    assert.ok(link);
+    assert.equal((await call('POST', '/sesion', LATE)).status, 403);
+
+    const boss = await login(BOSS);
+    const found = await call('GET', '/admin/cuentas?buscar=tardia', undefined, boss);
+    const [account] = found.data.items as { id: string; verified: boolean }[];
+    assert.equal(account.verified, false);
+    const id = account.id;
+
+    // Only the superuser.
+    assert.equal(
+      (await call('POST', `/admin/cuentas/${id}/confirmar`, undefined, await login(FIXED))).status,
+      404,
+    );
+    const confirmed = await call('POST', `/admin/cuentas/${id}/confirmar`, undefined, boss);
+    assert.equal(confirmed.status, 200);
+    assert.deepEqual([confirmed.data.verified, confirmed.data.role], [true, 'visor']);
+    assert.equal(
+      (await call('POST', `/admin/cuentas/${id}/confirmar`, undefined, boss)).status,
+      409,
+    );
+    // It logs in; the link sent before no longer works.
+    assert.equal((await call('POST', '/sesion', LATE)).status, 200);
+    assert.equal((await call('POST', '/cuenta/verificar', { token: link })).status, 400);
+  });
+});
+
 describe('Migración de roles', () => {
   it('las cuentas que ya tenían torneos quedan como organizadoras', async () => {
     const database = pgliteDatabase(new PGlite());

@@ -154,6 +154,7 @@ and activates subscriptions by hand until the payment gateway:
 | GET    | `/cuentas`                                            | `?buscar=&rol=&pagina=`        |
 | POST   | `/cuentas/:userId/suscripcion`                        | `{ plan }` (a renewal adds on) |
 | DELETE | `/cuentas/:userId/suscripcion`                        | — (ends it now)                |
+| POST   | `/cuentas/:userId/confirmar`                          | — (its email, by hand)         |
 | GET    | `/torneos`                                            | `?buscar=&pagina=`             |
 
 The accounts that had tournaments before (migration 35) and the fixed accounts (`ACCOUNTS`)

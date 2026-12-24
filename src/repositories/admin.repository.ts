@@ -87,6 +87,15 @@ export async function findAccount(id: string): Promise<AccountRow | undefined> {
   return rows.at(0);
 }
 
+/** Marks the account's email confirmed (by the superuser). Returns false if it already was. */
+export async function confirmEmail(id: string): Promise<boolean> {
+  const rows = await sql().query(
+    'UPDATE usuarios SET verificado = true WHERE id = $1::uuid AND NOT verificado RETURNING id',
+    [id],
+  );
+  return rows.length > 0;
+}
+
 export interface TournamentRow {
   slug: string;
   name: string;

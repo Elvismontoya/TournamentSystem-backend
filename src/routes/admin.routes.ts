@@ -14,5 +14,7 @@ adminRouter.get('/', controller.summary);
 adminRouter.get('/cuentas', controller.accounts);
 adminRouter.post('/cuentas/:userId/suscripcion', controller.activate);
 adminRouter.delete('/cuentas/:userId/suscripcion', controller.deactivate);
+// The account's email confirmed by hand (its link didn't arrive).
+adminRouter.post('/cuentas/:userId/confirmar', controller.confirm);
 // Every tournament with its owner (?buscar=, ?pagina=); the superuser opens any of them.
 adminRouter.get('/torneos', controller.tournaments);

@@ -10,6 +10,7 @@ import {
   type SubscriptionPlan,
   type User,
 } from '../models/user.ts';
+import { deleteAccountTokensOf } from '../repositories/accountToken.repository.ts';
 import * as repo from '../repositories/admin.repository.ts';
 import { endSubscription, grantSubscription } from '../repositories/subscription.repository.ts';
 
@@ -85,6 +86,19 @@ export async function activate(
 ): Promise<AdminAccount> {
   await existing(id);
   await grantSubscription(id, plan, 'manual', by.id);
+  return accountOf(await existing(id));
+}
+
+/**
+ * Confirms the account's email by hand (its link didn't arrive): it can log in. Its role
+ * doesn't change. The links sent to confirm it stop working.
+ */
+export async function confirm(id: string): Promise<AdminAccount> {
+  await existing(id);
+  if (!(await repo.confirmEmail(id))) {
+    throw new HttpError(409, 'La cuenta ya tiene el correo confirmado.');
+  }
+  await deleteAccountTokensOf(id, 'verify');
   return accountOf(await existing(id));
 }
 

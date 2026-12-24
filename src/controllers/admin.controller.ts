@@ -59,6 +59,10 @@ export const activate: RequestHandler = async (request, response) => {
   );
 };
 
+export const confirm: RequestHandler = async (request, response) => {
+  response.json(await service.confirm(textParam(request, 'userId')));
+};
+
 export const deactivate: RequestHandler = async (request, response) => {
   response.json(await service.deactivate(textParam(request, 'userId')));
 };
