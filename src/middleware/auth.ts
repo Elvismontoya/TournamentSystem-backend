@@ -1,6 +1,7 @@
 // Who is asking. `authenticate` reads the session (if any) for every request; `requireAuth`
 // lets through only logged-in accounts, `requireOrganizer` only those that can create
-// tournaments (an active subscription, or the superuser), `requireSuperuser` only the
+// tournaments (an active subscription, or the superuser, and a confirmed email: logging in
+// doesn't need it, creating does), `requireSuperuser` only the
 // superuser, and `requireOwner` only the owner of the tournament in the URL (or the superuser).
 // Someone else's tournament answers as if it didn't exist (404): the answer doesn't tell which
 // tournaments there are. A tournament whose owner has no active subscription is read only.
@@ -10,7 +11,13 @@ import { currentWork } from '../db/context.ts';
 import { HttpError } from '../httpError.ts';
 import { canOrganize, type User } from '../models/user.ts';
 import { findTournament } from '../repositories/tournament.repository.ts';
-import { checkEditable, NEEDS_SUBSCRIPTION, NO_SUBSCRIPTION } from '../services/access.service.ts';
+import {
+  checkEditable,
+  NEEDS_CONFIRMED_EMAIL,
+  NEEDS_SUBSCRIPTION,
+  NO_SUBSCRIPTION,
+  UNCONFIRMED_EMAIL,
+} from '../services/access.service.ts';
 import { sessionUser } from '../services/auth.service.ts';
 
 declare global {
@@ -57,10 +64,14 @@ export const requireAuth: RequestHandler = (_request, response, next) => {
   next();
 };
 
-/** Only an account that can create tournaments (after requireAuth). */
+/** Only an account that can create tournaments, with its email confirmed (after requireAuth). */
 export const requireOrganizer: RequestHandler = (_request, response, next) => {
-  if (!canOrganize(currentUser(response))) {
+  const user = currentUser(response);
+  if (!canOrganize(user)) {
     throw new HttpError(403, NEEDS_SUBSCRIPTION, undefined, NO_SUBSCRIPTION);
+  }
+  if (!user.verified) {
+    throw new HttpError(403, NEEDS_CONFIRMED_EMAIL, undefined, UNCONFIRMED_EMAIL);
   }
   next();
 };

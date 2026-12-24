@@ -10,8 +10,12 @@ import { ownerCanEdit } from '../repositories/subscription.repository.ts';
 export const NO_SUBSCRIPTION = 'sin-suscripcion';
 /** Error code of a change to a tournament whose owner's subscription ended (read only). */
 export const READ_ONLY = 'solo-lectura';
+/** Error code of an account whose email isn't confirmed yet, creating a tournament. */
+export const UNCONFIRMED_EMAIL = 'correo-sin-confirmar';
 
 export const NEEDS_SUBSCRIPTION = 'Para crear torneos necesitas una suscripción activa.';
+export const NEEDS_CONFIRMED_EMAIL =
+  'Para crear torneos confirma tu correo: abre el enlace que te enviamos o pide otro desde tu perfil.';
 const READ_ONLY_MESSAGE =
   'La suscripción del organizador no está activa: el torneo quedó en solo lectura.';
 

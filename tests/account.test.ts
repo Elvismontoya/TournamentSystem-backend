@@ -65,16 +65,23 @@ const ANA = {
 };
 
 describe('Cuentas', () => {
-  it('crea la cuenta, confirma el correo con el enlace y entra', async () => {
+  it('crea la cuenta y entra de una vez; confirmar el correo es opcional', async () => {
     const created = await call('POST', '/cuenta/registro', ANA);
     assert.equal(created.status, 201);
+    // Logged in at once: the answer is a session.
+    const fresh = created.data.user as { name: string; email: string; role: string };
+    assert.deepEqual(
+      [fresh.name, fresh.email, fresh.role],
+      ['Ana Pérez', 'ana@club.test', 'visor'],
+    );
+    assert.equal((await call('GET', '/sesion', undefined, String(created.data.token))).status, 200);
+    // The link to confirm the email is sent anyway.
     assert.equal(outbox.at(-1)?.to, 'ana@club.test');
     assert.match(outbox.at(-1)?.text ?? '', /http:\/\/app\.test\/verificar\?token=/);
 
-    // Not confirmed yet: the right password is answered with what to do.
+    // Not confirmed yet, and it logs in with its password all the same.
     const early = await call('POST', '/sesion', { email: ANA.email, password: ANA.password });
-    assert.equal(early.status, 403);
-    assert.equal(early.data.code, 'correo-sin-confirmar');
+    assert.equal(early.status, 200);
     // A wrong password doesn't tell that the account exists.
     const wrong = await call('POST', '/sesion', { email: ANA.email, password: 'otra-clave' });
     assert.equal(wrong.status, 401);
@@ -95,7 +102,7 @@ describe('Cuentas', () => {
     // A link works once.
     assert.equal((await call('POST', '/cuenta/verificar', { token: second })).status, 400);
 
-    // Confirmed: it logs in, and the email can't sign up again.
+    // Confirmed: it still logs in, and the email can't sign up again.
     const login = await call('POST', '/sesion', { email: ANA.email, password: ANA.password });
     assert.equal(login.status, 200);
     assert.equal((await call('POST', '/cuenta/registro', ANA)).status, 409);
@@ -316,26 +323,45 @@ describe('Seguridad de las cuentas', () => {
     await fresh.db.close();
   });
 
-  it('volver a registrar un correo sin confirmar solo reenvía el enlace', async () => {
+  it('un correo ya registrado (aunque sin confirmar) no se puede registrar otra vez', async () => {
     const BEA = {
       name: 'Bea',
       email: 'bea@club.test',
       password: 'clave-de-bea',
       acceptTerms: true,
     };
-    assert.equal((await post('/cuenta/registro', BEA)).status, 201);
-    const intruder = { ...BEA, name: 'Intrusa <b>Gana</b>', password: 'clave-intrusa' };
-    assert.equal((await post('/cuenta/registro', intruder)).status, 201);
+    const first = await post('/cuenta/registro', BEA);
+    assert.equal(first.status, 201);
     // The emails carry nothing typed in the form.
-    assert.doesNotMatch(outbox.at(-1)?.text ?? '', /Intrusa|Bea/);
-
-    const verified = await post('/cuenta/verificar', {
-      token: linkToken('bea@club.test', '/verificar'),
-    });
-    assert.equal((verified.data.user as { name: string }).name, 'Bea');
+    assert.doesNotMatch(outbox.at(-1)?.text ?? '', /Bea/);
+    const intruder = { ...BEA, name: 'Intrusa', password: 'clave-intrusa' };
+    assert.equal((await post('/cuenta/registro', intruder)).status, 409);
     const taken = await post('/sesion', { email: BEA.email, password: intruder.password });
     assert.equal(taken.status, 401);
     assert.equal((await post('/sesion', BEA)).status, 200);
+  });
+
+  it('quien registró un correo ajeno lo pierde cuando su dueño recupera la contraseña', async () => {
+    const email = 'dueno@club.test';
+    const squatter = { name: 'Intruso', email, password: 'clave-intruso', acceptTerms: true };
+    const squatted = await post('/cuenta/registro', squatter);
+    assert.equal(squatted.status, 201);
+    const squatterSession = String(squatted.data.token);
+
+    // The owner asks for a new password: the link reaches their email.
+    await post('/cuenta/recuperar', { email });
+    const token = linkToken(email, '/restablecer');
+    assert.equal(
+      (await post('/cuenta/restablecer', { token, password: 'clave-del-dueno' })).status,
+      200,
+    );
+    // The intruder is out, and their password no longer works.
+    const me = await fetch(`${on}/sesion`, {
+      headers: { Authorization: `Bearer ${squatterSession}` },
+    });
+    assert.equal(me.status, 401);
+    assert.equal((await post('/sesion', squatter)).status, 401);
+    assert.equal((await post('/sesion', { email, password: 'clave-del-dueno' })).status, 200);
   });
 
   it('al reiniciar, una cuenta fija conserva la contraseña que le puso su organizador', async () => {

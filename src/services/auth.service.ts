@@ -27,9 +27,10 @@ export interface LoginResult {
   user: PublicUser;
 }
 
-/** Error code of an account whose email isn't confirmed yet (the frontend offers a new link). */
-export const UNCONFIRMED_EMAIL = 'correo-sin-confirmar';
-
+/**
+ * Logs an account in with its email and password. A confirmed email isn't needed: the account
+ * enters right after signing up (as a «visor»); creating tournaments does need it.
+ */
 export async function login(
   email: string,
   password: string,
@@ -41,15 +42,6 @@ export async function login(
   const matches = await passwordMatches(password, user?.passwordHash ?? (await decoyHash()));
   if (!user || !matches) {
     throw new HttpError(401, 'Correo o contraseña incorrectos.');
-  }
-  // Only once the password is right: it doesn't reveal which emails have an account.
-  if (!user.verified) {
-    throw new HttpError(
-      403,
-      'Confirma tu correo para entrar: abre el enlace que te enviamos.',
-      undefined,
-      UNCONFIRMED_EMAIL,
-    );
   }
   return startSession(user, remember);
 }

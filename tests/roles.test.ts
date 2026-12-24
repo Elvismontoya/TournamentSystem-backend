@@ -43,18 +43,11 @@ async function login(account: { email: string; password: string }): Promise<stri
   return String(data.token);
 }
 
-/** Signs up and confirms an account (from the form): returns its session's token. */
+/** Signs up an account (from the form), logged in at once: returns its session's token. */
 async function signUp(account: typeof NEW): Promise<string> {
-  assert.equal(
-    (await call('POST', '/cuenta/registro', { ...account, acceptTerms: true })).status,
-    201,
-  );
-  const mail = outbox.findLast((entry) => entry.to === account.email);
-  const token = mail && /\/verificar\?token=([0-9a-f]+)/.exec(mail.text)?.[1];
-  assert.ok(token);
-  const verified = await call('POST', '/cuenta/verificar', { token });
-  assert.equal(verified.status, 200);
-  return String(verified.data.token);
+  const created = await call('POST', '/cuenta/registro', { ...account, acceptTerms: true });
+  assert.equal(created.status, 201);
+  return String(created.data.token);
 }
 
 const SETTINGS = {
@@ -195,6 +188,20 @@ describe('Roles y suscripciones', () => {
     );
   });
 
+  it('con suscripción pero sin confirmar el correo no crea torneos; confirmado, sí', async () => {
+    const early = await call('POST', '/torneos', { ...SETTINGS, name: 'Torneo de Nueva' }, visor);
+    assert.equal(early.status, 403);
+    assert.equal(early.data.code, 'correo-sin-confirmar');
+    assert.equal((await call('GET', '/sesion', undefined, visor)).data.verified, false);
+
+    // The link sent when signing up.
+    const mail = outbox.findLast((entry) => entry.to === NEW.email);
+    const link = mail && /\/verificar\?token=([0-9a-f]+)/.exec(mail.text)?.[1];
+    assert.ok(link);
+    assert.equal((await call('POST', '/cuenta/verificar', { token: link })).status, 200);
+    assert.equal((await call('GET', '/sesion', undefined, visor)).data.verified, true);
+  });
+
   it('con suscripción crea su torneo y su enlace público', async () => {
     const created = await call('POST', '/torneos', { ...SETTINGS, name: 'Torneo de Nueva' }, visor);
     assert.equal(created.status, 201);
@@ -270,7 +277,7 @@ describe('Roles y suscripciones', () => {
 });
 
 describe('Confirmar un correo a mano', () => {
-  it('el superusuario confirma una cuenta cuyo enlace no llegó, y entra como visor', async () => {
+  it('el superusuario confirma el correo de una cuenta cuyo enlace no llegó', async () => {
     const LATE = { name: 'Tardía', email: 'tardia@roles.test', password: 'clave-tardia-1' };
     assert.equal(
       (await call('POST', '/cuenta/registro', { ...LATE, acceptTerms: true })).status,
@@ -279,7 +286,8 @@ describe('Confirmar un correo a mano', () => {
     const mail = outbox.findLast((entry) => entry.to === LATE.email);
     const link = mail && /\/verificar\?token=([0-9a-f]+)/.exec(mail.text)?.[1];
     assert.ok(link);
-    assert.equal((await call('POST', '/sesion', LATE)).status, 403);
+    // It already logs in without confirming.
+    assert.equal((await call('POST', '/sesion', LATE)).status, 200);
 
     const boss = await login(BOSS);
     const found = await call('GET', '/admin/cuentas?buscar=tardia', undefined, boss);
@@ -299,7 +307,7 @@ describe('Confirmar un correo a mano', () => {
       (await call('POST', `/admin/cuentas/${id}/confirmar`, undefined, boss)).status,
       409,
     );
-    // It logs in; the link sent before no longer works.
+    // It still logs in; the link sent before no longer works.
     assert.equal((await call('POST', '/sesion', LATE)).status, 200);
     assert.equal((await call('POST', '/cuenta/verificar', { token: link })).status, 400);
   });

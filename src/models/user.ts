@@ -1,5 +1,5 @@
-// An account: created with the sign-up form (confirmed by email) or from the fixed accounts
-// (data/accounts.ts). Saved in the usuarios table.
+// An account: created with the sign-up form (its email confirmed later, optionally) or from
+// the fixed accounts (data/accounts.ts). Saved in the usuarios table.
 //
 // What an account can do is its role: every new account is a «visor» (it sees, and can run the
 // broadcasts shared with it); with an active subscription it is an «organizador» (it creates
@@ -37,7 +37,7 @@ export interface User {
   email: string;
   /** "salt:hash" (scrypt, hex). The password itself is never stored. */
   passwordHash: string;
-  /** The email was confirmed (with the link sent to it): only then can the account log in. */
+  /** The email was confirmed (with the link sent to it): not needed to log in, but to create tournaments. */
   verified: boolean;
   /** The platform's owner (set only in the database). */
   superuser: boolean;
@@ -60,6 +60,8 @@ export interface PublicUser {
   id: string;
   name: string;
   email: string;
+  /** The email was confirmed (needed to create tournaments). */
+  verified: boolean;
   role: Role;
   subscription: Subscription | null;
 }
@@ -68,6 +70,7 @@ export const publicUser = (user: User): PublicUser => ({
   id: user.id,
   name: user.name,
   email: user.email,
+  verified: user.verified,
   role: roleOf(user),
   subscription: user.subscription,
 });

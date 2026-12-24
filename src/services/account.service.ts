@@ -1,12 +1,12 @@
-// Accounts made by the organizers themselves: sign up, confirm the email with a link (then the
-// account can log in), and choose a new password with a link when it is forgotten. The links
-// are one-time and expire; answers about an email never reveal whether it has an account,
-// except signing up with one already confirmed. The emails carry no text typed by whoever asked
-// for them (not even the account's name): anyone can sign up someone else's email, and the
-// email must not carry their message.
+// Accounts made by the people themselves: sign up (logged in at once), confirm the email with a
+// link (not needed to log in, needed to create tournaments), and choose a new password with a
+// link when it is forgotten. The links are one-time and expire; answers about an email never reveal
+// whether it has an account, except signing up with one already taken. The emails carry no text
+// typed by whoever asked for them (not even the account's name): anyone can sign up someone
+// else's email, and the email must not carry their message.
 
 import { randomBytes } from 'node:crypto';
-import { afterCommit, keepChanges } from '../db/context.ts';
+import { afterCommit } from '../db/context.ts';
 import { HttpError } from '../httpError.ts';
 import { TERMS_VERSION } from '../models/legal.ts';
 import type { User } from '../models/user.ts';
@@ -103,7 +103,7 @@ async function verificationMail(user: User): Promise<Mail> {
     'Confirma tu correo · Tournament System',
     [
       'Hola:',
-      'Confirma tu correo para empezar a crear y organizar tus torneos en Tournament System.',
+      'Confirma tu correo para poder crear y organizar torneos en Tournament System.',
       `El enlace vence en ${String(LINK_HOURS.verify)} horas.`,
     ],
     'Confirmar mi correo',
@@ -124,11 +124,12 @@ function sendLater(mail: Mail): void {
 }
 
 /**
- * Creates an account and sends the link to confirm its email. An email already signed up but
- * not confirmed only gets a new link: its name and password stay as they were. Changing them
- * would let someone else sign up the same email with their own password before its owner
- * confirms it, and then log into the account the owner confirmed. Whoever forgot the password
- * they chose confirms first, then picks a new one (¿Olvidaste tu contraseña?).
+ * Creates an account and logs it in at once; the link to confirm its email is sent too, without
+ * making the answer wait (a failure to send is only logged: another can be asked). An email
+ * that already has an account, confirmed or not, can't be signed up again: taking it over would
+ * let anyone change the password of someone else's account. Its owner gets it back with
+ * «¿Olvidaste tu contraseña?», which also confirms the email and logs out every other session
+ * (so whoever signed up an email that isn't theirs loses it).
  *
  * Only with the terms and the privacy policy accepted (the box is ticked by the person, never
  * beforehand): the version accepted and when are kept, as the proof of the authorization to
@@ -139,7 +140,7 @@ export async function register(
   email: string,
   password: string,
   acceptedTerms: boolean,
-): Promise<void> {
+): Promise<LoginResult> {
   if (!acceptedTerms) {
     throw new HttpError(
       400,
@@ -153,26 +154,16 @@ export async function register(
     passwordHash: await hashPassword(checkedPassword(password)),
   };
   const existing = await findUserByEmail(checkedEmailAddress);
-  if (existing?.verified) {
+  if (existing) {
     throw new HttpError(
       409,
       'Ya hay una cuenta con ese correo: inicia sesión o recupera tu contraseña.',
     );
   }
-  const user = existing ?? (await createUser({ ...account, verified: false }));
+  const user = await createUser({ ...account, verified: false });
   await recordTermsAccepted(user.id, TERMS_VERSION);
-  const mail = await verificationMail(user);
-  try {
-    await sendMail(mail);
-  } catch (error) {
-    console.error('No se pudo enviar el correo de confirmación:', error);
-    // The account and its link stay, though the answer is an error: another link can be asked.
-    keepChanges();
-    throw new HttpError(
-      502,
-      'La cuenta quedó creada, pero no pudimos enviarte el correo: pide otro desde «Iniciar sesión».',
-    );
-  }
+  sendLater(await verificationMail(user));
+  return startSession(user, false);
 }
 
 /** Sends a new confirmation link, if the email has an account still to confirm. */
